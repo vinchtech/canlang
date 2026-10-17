@@ -13960,6 +13960,10 @@ mod enum_data_transport_tests;
 mod any_first_retained_tests;
 
 #[cfg(test)]
+#[path = "zz_dbg_recover.rs"]
+mod zz_dbg_recover;
+
+#[cfg(test)]
 mod root_pair_schema_tests {
     use super::*;
     use crate::analysis::catalog::{CatalogRequest, load_catalog};
