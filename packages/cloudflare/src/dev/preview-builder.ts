@@ -1,3 +1,4 @@
+import type { DevPhaseReporter } from "./observation.js";
 /**
  * Local preview admission for the first one-file D1/Identity profile.
  * The package producer supplies a portable bundle and its complete consumed
@@ -22,19 +23,21 @@ import { PINNED_COMPATIBILITY_DATE } from "./zero-config.js";
 import { startLocalDev, type LocalDev, type LocalRuntimeBackend } from "./local-run.js";
 import { cleanupAfterFailure, DevCleanupError, retryableDispose } from "./cleanup.js";
 import type { D1Database } from "@cloudflare/workers-types";
-import { startProtectedPreview, type ProtectedPreview } from "./preview-bridge.js";
+import { startProtectedPreviewSession, type ProtectedPreviewSession, type PreviewGeneration } from "./preview-bridge.js";
 import {
   captureIsCurrent,
   verifyCompilerSources,
   type CapturedFileIdentity,
   type SingleFileCapture,
 } from "./source-capture.js";
+import type { DevelopmentChangeFacts } from "./change-classification.js";
 import type { SessionServicePreview } from "./session-service.js";
 import type { CompiledExampleInput } from "./example-runner.js";
 import { openRetainedPreviewState } from "./preview-state.js";
 import { configureLocalBindings, planLocalBindings, probeLocalR2, type LocalBindingImplementations } from "./local-bindings.js";
 
 const PROFILE = "local-d1-identity";
+const DEVELOPMENT_RESOURCE = "development/update-client.js";
 const BROWSER_KEYS = ["browser/bootstrap.js", "browser/can-style.css", "browser/polling.js"] as const;
 export const LOCAL_PREVIEW_CAPABILITIES = [
   "canlang.builtins", "values.decimal", "values.int64", "values.money", "values.temporal", "state",
@@ -116,6 +119,7 @@ export interface LocalPreviewSeed {
 }
 
 export type LocalPreviewWithActors = SessionServicePreview & {
+  activate(): void;
   issueLocalActors(): readonly LocalPreviewActor[];
   exampleInput(): LocalPreviewExampleInput;
   runtimeBackend?(): LocalRuntimeBackend;
@@ -124,7 +128,7 @@ export type LocalPreviewWithActors = SessionServicePreview & {
 
 export interface LocalPreviewBuilder {
   (artifact: CompileArtifact, capture: SingleFileCapture, artifactBytes?: Uint8Array,
-    context?: { signal?: AbortSignal }): Promise<LocalPreviewWithActors>;
+    context?: { signal?: AbortSignal; onPhase?: DevPhaseReporter }): Promise<LocalPreviewWithActors>;
   beginStop(): void;
   dispose(): Promise<void>;
 }
@@ -259,6 +263,7 @@ function resourcesSha256(resources: PackageDeployBundle["resources"]): string {
 function snapshotBundle(source: PackageDeployBundle): PackageDeployBundle {
   return {
     ...source,
+    ...(source.developmentFacts === undefined ? {} : { developmentFacts: structuredClone(source.developmentFacts) }),
     modules: { ...source.modules },
     binaries: Object.fromEntries(Object.entries(source.binaries).map(([key, bytes]) => [key, new Uint8Array(bytes)])),
     resources: Object.fromEntries(Object.entries(source.resources).map(([key, resource]) =>
@@ -296,12 +301,13 @@ function verifyBundle(artifact: CompileArtifact, capture: SingleFileCapture, evi
   }
   const generatedResources = generatedStyleResources(artifact);
   const keys = Object.keys(bundle.resources).sort();
-  if (keys.join("\n") !== [...BROWSER_KEYS, ...Object.keys(generatedResources)].sort().join("\n") ||
+  const browserKeys = packagedBrowserKeys(bundle);
+  if (keys.join("\n") !== [...browserKeys, ...Object.keys(generatedResources)].sort().join("\n") ||
       bundle.resourcesSha256 !== resourcesSha256(bundle.resources) ||
       !staged.includes(`"resourcesSha256":"${bundle.resourcesSha256}"`)) {
     fail("RESOURCE_INVALID", "portable bundle lacks exact packaged browser resource evidence");
   }
-  for (const key of BROWSER_KEYS) {
+  for (const key of browserKeys) {
     const contentType = key.endsWith(".css") ? "text/css" : "application/javascript";
     if (bundle.resources[key]?.contentType !== contentType || bundle.resources[key]!.bytes.length === 0) {
       fail("RESOURCE_INVALID", `packaged browser resource ${key} is invalid`);
@@ -315,7 +321,32 @@ function verifyBundle(artifact: CompileArtifact, capture: SingleFileCapture, evi
   }
   assertWorkerdLoadable(bundle.modules);
   assertLinksResolve(bundle.modules, Object.keys(bundle.binaries));
+  qualifyDevelopmentFacts(bundle, evidence);
   return bundle;
+}
+
+function packagedBrowserKeys(bundle: PackageDeployBundle): string[] {
+  return [...BROWSER_KEYS, ...(Object.hasOwn(bundle.resources, DEVELOPMENT_RESOURCE) ? [DEVELOPMENT_RESOURCE] : [])];
+}
+
+function qualifyDevelopmentFacts(bundle: PackageDeployBundle, evidence: PortableBundleEvidence): void {
+  const facts = bundle.developmentFacts;
+  const validFacts = facts !== undefined && facts.version === 1 &&
+    [facts.artifactSha256, facts.sourceFormRevisionSha256, facts.invariantSha256,
+      facts.executableSha256, facts.pageShapeSha256].every(value => typeof value === "string" && SHA256.test(value)) &&
+    facts.artifactSha256 === evidence.artifactJsonSha256 &&
+    (facts.producerIdentity === null || typeof facts.producerIdentity === "string" && SHA256.test(facts.producerIdentity)) &&
+    Number.isSafeInteger(facts.displayLiteralCount) && facts.displayLiteralCount >= 0 &&
+    (facts.stylesheet === null || facts.stylesheet?.key === "browser/can-style.css" &&
+      typeof facts.stylesheet.sha256 === "string" && SHA256.test(facts.stylesheet.sha256) &&
+      facts.stylesheet.sha256 === sha256(bundle.resources["browser/can-style.css"]!.bytes));
+  if (validFacts) {
+    bundle.developmentFacts = Object.freeze({ ...facts,
+      stylesheet: facts.stylesheet === null ? null : Object.freeze({ ...facts.stylesheet }) }) as DevelopmentChangeFacts;
+  } else {
+    // Unknown or unrelated compatibility facts cannot authorize a partial update.
+    delete bundle.developmentFacts;
+  }
 }
 
 /** The bridge-selected origin is authoritative for production auth setup. */
@@ -456,9 +487,9 @@ function validatePreviewSeed(seed: LocalPreviewSeed): void {
       }
 }
 
-type PreviewBuildContext = { signal?: AbortSignal };
-function previewCheckpoint(context: PreviewBuildContext | undefined): void {
-  context?.signal?.throwIfAborted();
+type PreviewBuildContext = { signal?: AbortSignal; onPhase?: DevPhaseReporter };
+function previewCheckpoint(context: PreviewBuildContext | undefined, phase: Parameters<DevPhaseReporter>[0]): void {
+  context?.signal?.throwIfAborted(); context?.onPhase?.(phase);
 }
 function checkedArtifactBytes(artifact: CompileArtifact, artifactBytes?: Uint8Array): Uint8Array {
     if (!(artifactBytes instanceof Uint8Array) || artifactBytes.length === 0 || artifactBytes.length > 16 * 1024 * 1024) {
@@ -487,6 +518,7 @@ async function preparePreviewTarget(options: LocalPreviewBuilderOptions, artifac
     if (!(await captureIsCurrent(capture))) fail("SOURCE_CHANGED", "preview capture changed before build");
     if (options.produceBundle === undefined) fail("PORTABLE_BUNDLE_UNAVAILABLE", "no verified installed-package bundle producer is configured");
     context?.signal?.throwIfAborted();
+    context?.onPhase?.("bundling");
     const evidence = await options.produceBundle({
       artifact, capture, verdict,
       ...(context?.signal === undefined ? {} : { signal: context.signal }),
@@ -503,23 +535,43 @@ async function preparePreviewTarget(options: LocalPreviewBuilderOptions, artifac
  * promotion only after all probes and the protected bridge are ready.
  */
 export function createLocalPreviewBuilder(options: LocalPreviewBuilderOptions): LocalPreviewBuilder {
+  let bridge: ProtectedPreviewSession | null = null;
+  let opening: Promise<ProtectedPreviewSession> | null = null;
   let stopping = false;
-  const build = async (artifact: CompileArtifact, capture: SingleFileCapture, artifactBytes?: Uint8Array,
-    context?: { signal?: AbortSignal }): Promise<LocalPreviewWithActors> => {
+  const sessionBridge = async (): Promise<ProtectedPreviewSession> => {
     if (stopping) fail("PREVIEW_STOPPING", "preview session is stopping");
-    previewCheckpoint(context);
+    if (bridge === null) {
+      opening ??= startProtectedPreviewSession().catch(error => {
+        opening = null;
+        throw error;
+      });
+      bridge = await opening;
+    }
+    if (stopping) {
+      bridge.beginStop();
+      fail("PREVIEW_STOPPING", "preview session is stopping");
+    }
+    return bridge;
+  };
+  const build = async (artifact: CompileArtifact, capture: SingleFileCapture, artifactBytes?: Uint8Array,
+    context?: { signal?: AbortSignal; onPhase?: DevPhaseReporter }): Promise<LocalPreviewWithActors> => {
+    if (stopping) fail("PREVIEW_STOPPING", "preview session is stopping");
+    previewCheckpoint(context, "activation");
     const { bundle, bindingPlan, storageMode, exactArtifactBytes } = await preparePreviewTarget(options, artifact, capture, artifactBytes, context);
     let worker: LocalDev | null = null;
     let provisioning: LocalDev | null = null;
-    let bridge: ProtectedPreview | null = null;
+    let route: PreviewGeneration | null = null;
     let persistence: string | null = null;
     let failedStartup: DevCleanupError | null = null;
     const dispose = retryableDispose(async () => {
       const errors: unknown[] = [];
       // Attempt every independent release, retaining only failed resources.
-      try { await bridge?.close(); bridge = null; } catch (error) { errors.push(error); }
+      let drained = route === null;
+      try { await route?.retire(); route = null; drained = true; } catch (error) { errors.push(error); }
       try { await provisioning?.dispose(); provisioning = null; } catch (error) { errors.push(error); }
-      try { await worker?.dispose(); worker = null; } catch (error) { errors.push(error); }
+      if (drained) {
+        try { await worker?.dispose(); worker = null; } catch (error) { errors.push(error); }
+      }
       try { await failedStartup?.dispose(); failedStartup = null; } catch (error) { errors.push(error); }
       if (errors.length > 0) throw new AggregateError(errors, "preview resource cleanup failed");
       // Never remove a runtime's backing files while it may still be alive.
@@ -529,13 +581,7 @@ export function createLocalPreviewBuilder(options: LocalPreviewBuilderOptions): 
       persistence = null;
     });
     const provisionTarget = async () => {
-      if (options.externalOrigin === undefined) {
-        bridge = await startProtectedPreview({ dispatchUrl(url, init) {
-          if (worker === null) return Promise.reject(new Error("preview Worker is starting"));
-          return worker.dispatchUrl(url, init);
-        } });
-      }
-      const protectedBridge = bridge;
+      const protectedBridge = options.externalOrigin === undefined ? await sessionBridge() : null;
       const origin = options.externalOrigin ?? protectedBridge!.url;
       const vars = selectPreviewWorkerVars(options, origin);
       if (bindingPlan.bindings.some(binding => Object.hasOwn(vars, binding.binding))) {
@@ -580,6 +626,7 @@ export function createLocalPreviewBuilder(options: LocalPreviewBuilderOptions): 
     };
     try {
       context?.signal?.throwIfAborted();
+      context?.onPhase?.("provisioning");
       // One session listener configures every candidate's actual auth host.
       // Candidates stay unroutable until the owner's publication fence.
       const { protectedBridge, origin, vars, retained, databaseId, seed, ownerDatabases } = await provisionTarget();
@@ -625,6 +672,7 @@ export function createLocalPreviewBuilder(options: LocalPreviewBuilderOptions): 
       };
       await startServing();
       context?.signal?.throwIfAborted();
+      context?.onPhase?.("verifying_runtime");
       const probeRuntime = async (): Promise<void> => {
         await probeLocalR2(worker!, bindingPlan);
         await probeWorker(worker!, bundle, origin, seed, artifact);
@@ -633,14 +681,18 @@ export function createLocalPreviewBuilder(options: LocalPreviewBuilderOptions): 
       if (!(await captureIsCurrent(capture))) fail("SOURCE_CHANGED", "preview inputs changed during startup");
       context?.signal?.throwIfAborted();
       const id = `preview-${randomUUID()}`;
+      route = protectedBridge?.candidate(worker!, { id, resources: bundle.resources,
+        ...(bundle.developmentFacts === undefined ? {} : { developmentFacts: bundle.developmentFacts }) }) ?? null;
+      const candidateRoute = route;
       const builtBundle = bundle;
       const workerName = `can-preview-examples-${randomUUID()}`;
       let actors: readonly LocalPreviewActor[] | null = seed.actors;
       return {
         id,
+        activate: () => { if (candidateRoute === null) throw new Error("native owner controls publication"); candidateRoute.activate(); },
         origin,
         issueOpenUrl: () => { if (protectedBridge === null) throw new Error("native owner controls preview access"); return protectedBridge.issueOpenUrl(); },
-        observeRefusals: handler => protectedBridge?.observeRefusals(handler) ?? worker!.observeRefusals(handler),
+        observeRefusals: handler => candidateRoute?.observeRefusals(handler) ?? worker!.observeRefusals(handler),
         runtimeBackend: () => worker!.backend,
         probeRuntime,
         issueLocalActors: () => {
@@ -675,7 +727,19 @@ export function createLocalPreviewBuilder(options: LocalPreviewBuilderOptions): 
     }
   };
   return Object.assign(build, {
-    beginStop(): void { stopping = true; },
-    dispose: async (): Promise<void> => { stopping = true; },
+    beginStop(): void {
+      stopping = true;
+      bridge?.beginStop();
+    },
+    dispose: retryableDispose(async () => {
+      stopping = true;
+      if (opening !== null) {
+        // The service waits its owned preparation before calling this hook.
+        bridge ??= await opening;
+      }
+      await bridge?.close();
+      bridge = null;
+      opening = null;
+    }),
   });
 }

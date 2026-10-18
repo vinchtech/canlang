@@ -30,6 +30,12 @@ const MAX_STARTUP_MS = 60_000;
 const MAX_INIT_BYTES = 1024 * 1024;
 const MAX_ERROR_MESSAGE = 300;
 
+export function parseDevCheckMode(value: unknown): "manual" | "automatic" {
+  if (value === undefined) return "manual";
+  if (value === "manual" || value === "automatic") return value;
+  throw new SessionSocketError("INVALID_ARGUMENTS", "check mode must be manual or automatic");
+}
+
 export interface DevDaemonStartOptions {
   selectedApp: string;
   checkMode?: "manual" | "automatic";
@@ -207,9 +213,7 @@ export async function startDevDaemon(
   options: DevDaemonStartOptions,
   dependencies: DevDaemonLauncherDependencies = {},
 ): Promise<DevDaemonResult> {
-  if (options.checkMode !== undefined && options.checkMode !== "manual" && options.checkMode !== "automatic") {
-    throw new SessionSocketError("INVALID_ARGUMENTS", "check mode must be manual or automatic");
-  }
+  const checkMode = parseDevCheckMode(options.checkMode);
   const previewRoles = parsePreviewRoles(options.previewRoles ?? {});
   const timeoutMs = startupLimit(options.startupTimeoutMs);
   const expected = await admittedCapture(options);
@@ -224,7 +228,7 @@ export async function startDevDaemon(
   };
   const request: ChildStartMessage = {
     type: "start", selectedApp: options.selectedApp, capture: options.capture, previewRoles,
-    ...(options.checkMode === undefined ? {} : { checkMode: options.checkMode }),
+    checkMode,
     ...(options.runtimeDir === undefined ? {} : { runtimeDir: options.runtimeDir }),
     expectedSourceRevision: expected.sourceRevision,
     expectedEpochMaterial: expected.epochMaterial,
@@ -329,12 +333,11 @@ function childRequest(value: unknown): ChildStartMessage | null {
   if (item?.type !== "start" || typeof item.selectedApp !== "string" ||
       typeof item.expectedSourceRevision !== "string" || typeof item.expectedEpochMaterial !== "string" ||
       (item.runtimeDir !== undefined && typeof item.runtimeDir !== "string") ||
-      (item.checkMode !== undefined && item.checkMode !== "manual" && item.checkMode !== "automatic") ||
       capture === null || typeof capture.checkoutRoot !== "string" || typeof capture.appPath !== "string" ||
       typeof capture.profile !== "string" || typeof capture.compilerPath !== "string" ||
       (capture.catalogPath !== null && typeof capture.catalogPath !== "string") ||
       typeof capture.helpIndexPath !== "string" || !Array.isArray(capture.packageInputPaths)) return null;
-  try { parsePreviewRoles(item.previewRoles ?? {}); } catch { return null; }
+  try { parsePreviewRoles(item.previewRoles ?? {}); parseDevCheckMode(item.checkMode); } catch { return null; }
   return item as unknown as ChildStartMessage;
 }
 

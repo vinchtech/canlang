@@ -223,21 +223,27 @@ export function installedOwnedSourceInputs(
       const path = join(pkg.root, name);
       paths.set(`source:${pkg.name}@${pkg.version}/${name}`, path);
     }
-    if (pkg.name === "@canlang/values") {
-      const rust = [...paths].filter(([name]) => name.startsWith(`source:${pkg.name}@${pkg.version}/semantics/src/`));
-      const glue = join(pkg.root, "bindings", "generated", "BUILD.json");
-      if (rust.length === 0 || rust.some(([, path]) => statSync(path).mtimeMs > statSync(glue).mtimeMs)) {
-        throw new Error("preview inputs: Values WASM binding is older than Rust semantics; rebuild the binding");
-      }
-    }
-    const sourceTimes = [...paths].filter(([name]) => name.startsWith(`source:${pkg.name}@${pkg.version}/`))
-      .map(([, path]) => statSync(path).mtimeMs);
-    const distFiles = installed.filter(item => item.name.startsWith(`${pkg.name}@${pkg.version}/dist/`) && item.path.endsWith(".js"));
-    if (distFiles.length === 0 || (sourceTimes.length > 0 && Math.max(...sourceTimes) > Math.min(...distFiles.map(item => statSync(item.path).mtimeMs)))) {
-      throw new Error(`preview inputs: ${pkg.name} installed dist is older than its source; rebuild the package`);
-    }
+    assertOwnedOutputsCurrent(pkg, paths, installed);
   }
   return [...paths].sort(([a], [b]) => a.localeCompare(b)).map(([name, path]) => ({ name, path }));
+}
+
+/** Source collection precedes this package-owned freshness check. */
+function assertOwnedOutputsCurrent(pkg: ReturnType<typeof packageRoot>, paths: ReadonlyMap<string, string>,
+  installed: readonly NamedInputPath[]): void {
+  if (pkg.name === "@canlang/values") {
+    const rust = [...paths].filter(([name]) => name.startsWith(`source:${pkg.name}@${pkg.version}/semantics/src/`));
+    const glue = join(pkg.root, "bindings", "generated", "BUILD.json");
+    if (rust.length === 0 || rust.some(([, path]) => statSync(path).mtimeMs > statSync(glue).mtimeMs)) {
+      throw new Error("preview inputs: Values WASM binding is older than Rust semantics; rebuild the binding");
+    }
+  }
+  const sourceTimes = [...paths].filter(([name]) => name.startsWith(`source:${pkg.name}@${pkg.version}/`))
+    .map(([, path]) => statSync(path).mtimeMs);
+  const distFiles = installed.filter(item => item.name.startsWith(`${pkg.name}@${pkg.version}/dist/`) && item.path.endsWith(".js"));
+  if (distFiles.length === 0 || (sourceTimes.length > 0 && Math.max(...sourceTimes) > Math.min(...distFiles.map(item => statSync(item.path).mtimeMs)))) {
+    throw new Error(`preview inputs: ${pkg.name} installed dist is older than its source; rebuild the package`);
+  }
 }
 
 const browserCodePins = new Map<string, readonly CapturedFileIdentity[]>();

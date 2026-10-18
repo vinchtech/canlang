@@ -7,6 +7,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { BusinessError } from "@canlang/contracts";
 import { buildBusinessError, FORM_REFUSAL_HEADER, isBusinessErrorCode } from "@canlang/interfaces";
+import { classifyDevelopmentChange, type DevelopmentChange, type DevelopmentChangeFacts } from "./change-classification.js";
 import type { LocalDev } from "./local-run.js";
 
 const BOOTSTRAP_PATH = "/_can_dev/preview/bootstrap";
@@ -29,7 +30,7 @@ export interface PreviewRefusal {
 const REQUEST_HOP_HEADERS = new Set([
   "connection", "content-length", "expect", "host", "keep-alive",
   "proxy-authenticate", "proxy-authorization", "te", "trailer",
-  "transfer-encoding", "upgrade",
+  "transfer-encoding", "upgrade", "x-can-dev-generation",
 ]);
 
 export interface ProtectedPreviewOptions {
@@ -38,6 +39,9 @@ export interface ProtectedPreviewOptions {
   readonly bootstrapTtlMs?: number;
   readonly cookieTtlMs?: number;
   readonly maxBodyBytes?: number;
+  /** Maximum wait for pinned requests before retirement disconnects them. */
+  readonly retireGraceMs?: number;
+  readonly maxResourceBytes?: number;
 }
 
 export interface ProtectedPreview {
@@ -47,6 +51,65 @@ export interface ProtectedPreview {
   issueOpenUrl(): string;
   observeRefusals(handler: (event: PreviewRefusal) => void): () => void;
   close(): Promise<void>;
+}
+
+export interface PreviewGeneration {
+  readonly id: string;
+  /** Select only at the lifecycle owner's final synchronous publication fence. */
+  activate(): void;
+  /** Drain pinned requests, then disconnect at the finite grace boundary. */
+  retire(): Promise<void>;
+  observeRefusals(handler: (event: PreviewRefusal) => void): () => void;
+}
+
+export interface ProtectedPreviewSession extends ProtectedPreview {
+  candidate(dev: Pick<LocalDev, "dispatchUrl">, options: {
+    id: string;
+    developmentFacts?: DevelopmentChangeFacts;
+    resources?: Readonly<Record<string, { bytes: Uint8Array; contentType: string }>>;
+  }): PreviewGeneration;
+  /** Close access and activation admission synchronously; retain cleanup handles. */
+  beginStop(): void;
+}
+
+interface GenerationState {
+  id: string;
+  dev: Pick<LocalDev, "dispatchUrl">;
+  resources: ReadonlyMap<string, { bytes: Buffer; contentType: string }> | null;
+  developmentFacts?: DevelopmentChangeFacts;
+  active: Set<AbortController>;
+  drained: Set<() => void>;
+  observers: Set<(event: PreviewRefusal) => void>;
+  retired: boolean;
+}
+
+const GENERATION_PREFIX = "/_can_dev/g/";
+const GENERATION_PATH = "/_can_dev/preview/generation";
+
+function assetPrefix(generation: string): string {
+  return `${GENERATION_PREFIX}${generation}/assets/`;
+}
+
+/** Only the owning shell's resource attributes are qualified; app links/forms retain their routes. */
+function qualifyHtml(bytes: Buffer, generation: string, updateClient: boolean): Buffer {
+  let html = bytes.toString("utf8").replace(/<(?:script|link)\b[^>]*>/gi, tag =>
+    tag.replace(/\b(src|href)=(['"])(\/assets\/[^'"]*)\2/gi,
+      (_match, attribute: string, quote: string, path: string) =>
+        `${attribute}=${quote}${assetPrefix(generation)}${path.slice("/assets/".length)}${quote}`));
+  if (updateClient) {
+    html = html.replace(/<\/body\s*>/i,
+      `<script type="module" src="${assetPrefix(generation)}development/update-client.js"></script></body>`);
+  }
+  return Buffer.from(html);
+}
+
+function qualifyCss(bytes: Buffer, generation: string): Buffer {
+  const qualify = (path: string): string => `${assetPrefix(generation)}${path.slice("/assets/".length)}`;
+  return Buffer.from(bytes.toString("utf8")
+    .replace(/url\(\s*(['"]?)(\/assets\/[^'"()\s]+)\1\s*\)/gi,
+      (_match, quote: string, path: string) => `url(${quote}${qualify(path)}${quote})`)
+    .replace(/(@import\s+)(['"])(\/assets\/[^'"]+)\2/gi,
+      (_match, lead: string, quote: string, path: string) => `${lead}${quote}${qualify(path)}${quote}`));
 }
 
 /** Project the closed code and boolean retry policy; response prose and values are untrusted. */
@@ -192,7 +255,7 @@ function whileOpen<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-function relay(reply: ServerResponse, workerResponse: Response, body: Buffer): boolean {
+function relay(reply: ServerResponse, workerResponse: Pick<Response, "headers" | "status">, body: Buffer): boolean {
   const headers: Record<string, string | string[]> = {};
   workerResponse.headers.forEach((value, name) => {
     if (name.toLowerCase() !== "set-cookie") headers[name] = value;
@@ -210,6 +273,43 @@ function relay(reply: ServerResponse, workerResponse: Response, body: Buffer): b
   return true;
 }
 
+function previewRequestUrl(request: IncomingMessage, reply: ServerResponse, origin: string): URL | null {
+  const raw = request.url ?? "";
+  if (!raw.startsWith("/") || raw.startsWith("//")) {
+    sendRefusal(reply, 400, "invalid_preview_path");
+    return null;
+  }
+  let url: URL;
+  try { url = new URL(raw, origin); }
+  catch { sendRefusal(reply, 400, "invalid_preview_path"); return null; }
+  if (url.origin !== origin) {
+    sendRefusal(reply, 400, "invalid_preview_path");
+    return null;
+  }
+  if (request.headers.host !== new URL(origin).host) {
+    sendRefusal(reply, 400, "invalid_preview_host");
+    return null;
+  }
+  return url;
+}
+
+function previewResponse(generation: GenerationState, workerResponse: Response, responseBody: ArrayBuffer): {
+  bytes: Buffer; response: Pick<Response, "status" | "headers">;
+} {
+  let bytes: Buffer = Buffer.from(responseBody);
+  const headers = new Headers(workerResponse.headers);
+  // This echo is selected by the gateway, never by backend response prose.
+  headers.set("x-can-dev-generation", generation.id);
+  if (generation.resources !== null && (workerResponse.headers.get("content-type") ?? "").startsWith("text/html")) {
+    bytes = qualifyHtml(bytes, generation.id, generation.resources.has("/assets/development/update-client.js"));
+    headers.delete("content-length");
+    headers.delete("etag");
+    headers.delete("content-encoding");
+    headers.set("cache-control", "no-store");
+  }
+  return { bytes, response: { status: workerResponse.status, headers } };
+}
+
 /**
  * Start a protected HTTP bridge for a single disposable local Worker.
  * Every browser request requires bridge access; the Worker still applies
@@ -219,10 +319,26 @@ export async function startProtectedPreview(
   dev: Pick<LocalDev, "dispatchUrl">,
   options: ProtectedPreviewOptions = {},
 ): Promise<ProtectedPreview> {
+  const preview = await startProtectedPreviewSession(options);
+  preview.candidate(dev, { id: "direct" }).activate();
+  return preview;
+}
+
+/** One protected origin and access state for the lifetime of a session. */
+export async function startProtectedPreviewSession(
+  options: ProtectedPreviewOptions = {},
+): Promise<ProtectedPreviewSession> {
   const now = options.now ?? Date.now;
   const bootstrapTtlMs = positiveLimit(options.bootstrapTtlMs ?? DEFAULT_BOOTSTRAP_TTL_MS, "bootstrapTtlMs");
   const cookieTtlMs = positiveLimit(options.cookieTtlMs ?? DEFAULT_COOKIE_TTL_MS, "cookieTtlMs");
   const maxBodyBytes = positiveLimit(options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES, "maxBodyBytes");
+  const retireGraceMs = positiveLimit(options.retireGraceMs ?? 2_000, "retireGraceMs");
+  const maxResourceBytes = positiveLimit(options.maxResourceBytes ?? 16 * 1024 * 1024, "maxResourceBytes");
+  let selected: GenerationState | null = null;
+  let change: (DevelopmentChange & { fromGeneration: string; toGeneration: string }) | undefined;
+  // Exact current + one prior inventory; never retain a Worker solely for assets.
+  const resources = new Map<string, NonNullable<GenerationState["resources"]>>();
+  let stopping = false;
   let pending: { hash: string; expiresAt: number } | null = null;
   const cookies = new Map<string, number>();
   const active = new Set<AbortController>();
@@ -236,102 +352,149 @@ export async function startProtectedPreview(
     }
   };
 
-  const server: Server = createServer((request, reply) => {
-    if (closed) {
-      reply.destroy();
+  const bootstrap = (url: URL, method: string, reply: ServerResponse): void => {
+  const token = url.searchParams.get("token");
+  const valid = method === "GET" && token !== null && url.searchParams.size === 1 &&
+    pending !== null && pending.expiresAt > now() && digest(token) === pending.hash;
+  if (!valid) {
+    sendRefusal(reply, 403, "invalid_preview_bootstrap");
+    return;
+  }
+  pending = null; // Consumed before any asynchronous work.
+  prune();
+  const cookie = randomBytes(32).toString("base64url");
+  if (cookies.size >= MAX_COOKIES) cookies.delete(cookies.keys().next().value!);
+  cookies.set(digest(cookie), now() + cookieTtlMs);
+  reply.writeHead(303, {
+    "cache-control": "no-store",
+    "location": "/",
+    "referrer-policy": "no-referrer",
+    "set-cookie": `${PREVIEW_COOKIE}=${cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${Math.ceil(cookieTtlMs / 1000)}`,
+  });
+  reply.end();
+  return;
+  };
+  const admitAccess = (request: IncomingMessage, reply: ServerResponse, method: string): boolean => {
+    prune();
+    const cookie = previewCookie(request);
+    if (cookie === null || !cookies.has(digest(cookie))) {
+      sendRefusal(reply, 401, "preview_access_required");
+      return false;
+    }
+    if (isEffectful(method) && request.headers.origin !== origin) {
+      sendRefusal(reply, 403, "preview_origin_mismatch");
+      return false;
+    }
+    return true;
+  };
+  const serveGeneration = (url: URL, method: string, reply: ServerResponse): void => {
+  if (method !== "GET" || url.search !== "") {
+    sendRefusal(reply, 400, "invalid_preview_generation_request");
+    return;
+  }
+  reply.writeHead(200, { "cache-control": "no-store", "content-type": "application/json" });
+  reply.end(JSON.stringify({ schema: "can.dev.preview-generation.v1", generation: selected?.id ?? null,
+    ...(change === undefined ? {} : { change }) }));
+  return;
+  };
+  const serveAsset = (url: URL, method: string, reply: ServerResponse): void => {
+  const match = /^\/_can_dev\/g\/([A-Za-z0-9_-]+)\/assets\/(.+)$/.exec(url.pathname);
+  const inventory = match === null ? undefined : resources.get(match[1]!);
+  const resource = match === null ? undefined : inventory?.get(`/assets/${match[2]}`);
+  if ((method !== "GET" && method !== "HEAD") || resource === undefined) {
+    sendRefusal(reply, 409, "preview_generation_resource_unavailable");
+    return;
+  }
+  const bytes = resource.contentType.startsWith("text/css") ? qualifyCss(resource.bytes, match![1]!) : resource.bytes;
+  reply.writeHead(200, { "cache-control": "no-store", "content-type": resource.contentType,
+    "content-length": bytes.length, "x-content-type-options": "nosniff" });
+  reply.end(method === "HEAD" ? undefined : bytes);
+  return;
+  };
+  const pinGeneration = (request: IncomingMessage, reply: ServerResponse, url: URL, method: string): GenerationState | null => {
+    const generation = selected;
+  const expected = request.headers["x-can-dev-generation"];
+  if (expected !== undefined && (method !== "GET" || typeof expected !== "string" ||
+      !/^[A-Za-z0-9_-]{1,100}$/.test(expected) || expected !== generation?.id)) {
+    sendRefusal(reply, 409, "preview_generation_mismatch");
+    return null;
+  }
+  if (generation === null || generation.retired) {
+    sendRefusal(reply, 503, "preview_unavailable");
+    return null;
+  }
+  if (generation.resources !== null && url.pathname.startsWith("/assets/")) {
+    sendRefusal(reply, 409, "preview_generation_required");
+    return null;
+  }
+    return generation;
+  };
+  const observeResponse = (generation: GenerationState, response: Response, bytes: Buffer, request: {
+    method: string; pathname: string; body: Buffer;
+  }): void => {
+    if (refusalObservers.size === 0 && generation.observers.size === 0) return;
+    const observation = observedError(response, bytes, request);
+    if (observation === null) return;
+    const event = { requestId: randomUUID(), status: response.status, ...observation };
+    for (const observer of [...refusalObservers, ...generation.observers]) {
+      try { observer(event); } catch { /* Observation cannot affect the response. */ }
+    }
+  };
+  const dispatchPinned = async (request: IncomingMessage, reply: ServerResponse, url: URL, method: string,
+    generation: GenerationState, controller: AbortController): Promise<void> => {
+    const body = await whileOpen(boundedBody(request, maxBodyBytes), controller.signal);
+    if (controller.signal.aborted) return;
+    if (body === null) {
+      reply.shouldKeepAlive = false;
+      sendRefusal(reply, 413, "preview_body_too_large");
       return;
     }
+    const workerResponse = await whileOpen(generation.dev.dispatchUrl(url.href, {
+      method,
+      headers: forwardedHeaders(request),
+      redirect: "manual",
+      signal: controller.signal,
+      ...(body.length > 0 ? { body } : {}),
+    }), controller.signal);
+    if (controller.signal.aborted) return;
+    const responseBody = await whileOpen(workerResponse.arrayBuffer(), controller.signal);
+    if (controller.signal.aborted) return;
+    const projected = previewResponse(generation, workerResponse, responseBody);
+    if (relay(reply, projected.response, projected.bytes)) {
+      observeResponse(generation, workerResponse, projected.bytes, { method, pathname: url.pathname, body });
+    }
+  };
+
+  const server: Server = createServer((request, reply) => {
+    if (closed) { reply.destroy(); return; }
+    if (stopping) { sendRefusal(reply, 503, "preview_stopping"); return; }
+    let generation: GenerationState | null = null;
     const controller = new AbortController();
     const abort = (): void => controller.abort();
     active.add(controller);
     reply.once("close", abort);
-    void (async () => {
-      const raw = request.url ?? "";
-      if (!raw.startsWith("/") || raw.startsWith("//")) {
-        sendRefusal(reply, 400, "invalid_preview_path");
-        return;
-      }
-      let url: URL;
-      try {
-        url = new URL(raw, origin);
-      } catch {
-        sendRefusal(reply, 400, "invalid_preview_path");
-        return;
-      }
-      if (url.origin !== origin) {
-        sendRefusal(reply, 400, "invalid_preview_path");
-        return;
-      }
-      if (request.headers.host !== new URL(origin).host) {
-        sendRefusal(reply, 400, "invalid_preview_host");
-        return;
-      }
+    const serve = async (): Promise<void> => {
+      const url = previewRequestUrl(request, reply, origin);
+      if (url === null) return;
       const method = (request.method ?? "GET").toUpperCase();
-      if (url.pathname === BOOTSTRAP_PATH) {
-        const token = url.searchParams.get("token");
-        const valid = method === "GET" && token !== null && url.searchParams.size === 1 &&
-          pending !== null && pending.expiresAt > now() && digest(token) === pending.hash;
-        if (!valid) {
-          sendRefusal(reply, 403, "invalid_preview_bootstrap");
-          return;
-        }
-        pending = null; // Consumed before any asynchronous work.
-        prune();
-        const cookie = randomBytes(32).toString("base64url");
-        if (cookies.size >= MAX_COOKIES) cookies.delete(cookies.keys().next().value!);
-        cookies.set(digest(cookie), now() + cookieTtlMs);
-        reply.writeHead(303, {
-          "cache-control": "no-store",
-          "location": "/",
-          "referrer-policy": "no-referrer",
-          "set-cookie": `${PREVIEW_COOKIE}=${cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${Math.ceil(cookieTtlMs / 1000)}`,
-        });
-        reply.end();
-        return;
-      }
-      prune();
-      const cookie = previewCookie(request);
-      if (cookie === null || !cookies.has(digest(cookie))) {
-        sendRefusal(reply, 401, "preview_access_required");
-        return;
-      }
-      if (isEffectful(method) && request.headers.origin !== origin) {
-        sendRefusal(reply, 403, "preview_origin_mismatch");
-        return;
-      }
-      const body = await whileOpen(boundedBody(request, maxBodyBytes), controller.signal);
-      if (controller.signal.aborted) return;
-      if (body === null) {
-        reply.shouldKeepAlive = false;
-        sendRefusal(reply, 413, "preview_body_too_large");
-        return;
-      }
-      const workerResponse = await whileOpen(dev.dispatchUrl(url.href, {
-        method,
-        headers: forwardedHeaders(request),
-        redirect: "manual",
-        signal: controller.signal,
-        ...(body.length > 0 ? { body } : {}),
-      }), controller.signal);
-      if (controller.signal.aborted) return;
-      const responseBody = await whileOpen(workerResponse.arrayBuffer(), controller.signal);
-      if (controller.signal.aborted) return;
-      const bytes = Buffer.from(responseBody);
-      if (relay(reply, workerResponse, bytes) && refusalObservers.size > 0) {
-        const observation = observedError(workerResponse, bytes, { method, pathname: url.pathname, body });
-        if (observation !== null) {
-          const event = { requestId: randomUUID(), status: workerResponse.status, ...observation };
-          for (const observer of refusalObservers) {
-            try { observer(event); } catch { /* Observation cannot affect the response. */ }
-          }
-        }
-      }
-    })().catch(() => {
+      if (url.pathname === BOOTSTRAP_PATH) { bootstrap(url, method, reply); return; }
+      if (!admitAccess(request, reply, method)) return;
+      if (url.pathname === GENERATION_PATH) { serveGeneration(url, method, reply); return; }
+      if (url.pathname.startsWith(GENERATION_PREFIX)) { serveAsset(url, method, reply); return; }
+      // Selection and tracking both happen before dispatchPinned reads the body.
+      generation = pinGeneration(request, reply, url, method);
+      if (generation === null) return;
+      generation.active.add(controller);
+      await dispatchPinned(request, reply, url, method, generation, controller);
+    };
+    void serve().catch(() => {
       if (closed || controller.signal.aborted || reply.destroyed) reply.destroy();
       else if (!reply.headersSent) sendRefusal(reply, 502, "preview_dispatch_failed");
       else reply.destroy();
     }).finally(() => {
       active.delete(controller);
+      generation?.active.delete(controller);
+      if (generation?.active.size === 0) for (const drained of generation.drained) drained();
       reply.off("close", abort);
     });
   });
@@ -355,8 +518,77 @@ export async function startProtectedPreview(
   let closing: Promise<void> | null = null;
   return {
     url: origin,
+    candidate(dev, candidate): PreviewGeneration {
+      if (stopping || closed || !/^[A-Za-z0-9_-]{1,100}$/.test(candidate.id)) throw new Error("preview bridge: candidate admission closed or invalid");
+      const inventory = candidate.resources === undefined ? null : new Map<string, { bytes: Buffer; contentType: string }>();
+      let bytes = 0;
+      for (const [key, value] of Object.entries(candidate.resources ?? {})) {
+        if (key.split("/").some(part => part === "" || part === "." || part === "..") ||
+            !(value.bytes instanceof Uint8Array) || typeof value.contentType !== "string") {
+          throw new Error("preview bridge: invalid resource inventory");
+        }
+        bytes += value.bytes.byteLength;
+        if (bytes > maxResourceBytes) throw new Error("preview bridge: resource inventory exceeds byte limit");
+        inventory!.set(`/assets/${key.split("/").map(encodeURIComponent).join("/")}`, {
+          bytes: Buffer.from(value.bytes), contentType: value.contentType,
+        });
+      }
+      const facts = candidate.developmentFacts;
+      const generation: GenerationState = { id: candidate.id, dev, resources: inventory,
+        ...(facts === undefined ? {} : { developmentFacts: Object.freeze({ ...facts,
+          stylesheet: facts.stylesheet === null ? null : Object.freeze({ ...facts.stylesheet }) }) }),
+        active: new Set(), drained: new Set(), observers: new Set(), retired: false };
+      let retiring: Promise<void> | null = null;
+      return {
+        id: generation.id,
+        activate(): void {
+          if (stopping || closed || generation.retired) throw new Error("preview bridge: candidate is no longer publishable");
+          if (selected === generation) return;
+          if (resources.has(generation.id)) throw new Error("preview bridge: generation identity already published");
+          const nextChange = selected === null ? undefined : {
+            ...classifyDevelopmentChange(selected.developmentFacts, generation.developmentFacts),
+            fromGeneration: selected.id, toGeneration: generation.id,
+          };
+          if (inventory !== null) {
+            resources.set(generation.id, inventory);
+            while (resources.size > 2) resources.delete(resources.keys().next().value!);
+          }
+          selected = generation;
+          change = nextChange;
+        },
+        observeRefusals(handler): () => void {
+          if (generation.retired || closed) return () => undefined;
+          generation.observers.add(handler);
+          return () => { generation.observers.delete(handler); };
+        },
+        retire(): Promise<void> {
+          if (retiring !== null) return retiring;
+          generation.retired = true;
+          generation.observers.clear();
+          if (selected === generation) { selected = null; change = undefined; }
+          retiring = generation.active.size === 0 ? Promise.resolve() : new Promise<void>(resolve => {
+            const finished = (): void => {
+              clearTimeout(timer);
+              generation.drained.delete(finished);
+              resolve();
+            };
+            const timer = setTimeout(() => {
+              for (const controller of generation.active) controller.abort();
+            }, retireGraceMs);
+            generation.drained.add(finished);
+          });
+          return retiring;
+        },
+      };
+    },
+    beginStop(): void {
+      stopping = true;
+      pending = null;
+      cookies.clear();
+    },
     issueOpenUrl(): string {
       if (closed) throw new Error("preview bridge: closed");
+      if (stopping || selected === null) throw new Error("preview bridge: unavailable or stopping");
       const token = randomBytes(32).toString("base64url");
       pending = { hash: digest(token), expiresAt: now() + bootstrapTtlMs };
       return `${origin}${BOOTSTRAP_PATH}?token=${token}`;
@@ -371,6 +603,7 @@ export async function startProtectedPreview(
       closed = true;
       pending = null;
       cookies.clear();
+      resources.clear();
       refusalObservers.clear();
       for (const controller of active) controller.abort();
       closing = new Promise<void>((resolve, reject) => {

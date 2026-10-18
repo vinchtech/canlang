@@ -3,7 +3,7 @@ import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { prepareLocalPreviewCapture } from "./preview-inputs.js";
 import { parsePreviewRoles } from "./preview-roles.js";
-import { discoverDevDaemon, startDevDaemon, stopDevDaemon } from "./session-daemon.js";
+import { discoverDevDaemon, parseDevCheckMode, startDevDaemon, stopDevDaemon } from "./session-daemon.js";
 import type { SingleFileCaptureRequest } from "./source-capture.js";
 import { validAuthorIntent } from './construct-evidence.js';
 import {
@@ -208,8 +208,7 @@ export async function runDevControlArgv(argv: readonly string[], deps: ControlCl
   };
   try {
     if (selected === "start") {
-      const checkMode = values.get("--check-mode") ?? "manual";
-      if (checkMode !== "manual" && checkMode !== "automatic") return fail(command, "INVALID_ARGUMENTS", "--check-mode must be manual or automatic");
+      const checkMode = parseDevCheckMode(values.get("--check-mode"));
       const manifest = values.get("--capture");
       const source = values.get("--source");
       if ((manifest === undefined) === (source === undefined)) {

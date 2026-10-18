@@ -6,8 +6,8 @@ import type { SingleFileCapture } from '../src/dev/source-capture.js';
 
 const mocks = vi.hoisted(() => ({ start: vi.fn(), close: vi.fn(), dispose: vi.fn(), activate: vi.fn() }));
 vi.mock('../src/dev/local-run.js', () => ({ startLocalDev: mocks.start }));
-vi.mock('../src/dev/preview-bridge.js', () => ({ startProtectedPreview: async () => ({
-  url: 'http://127.0.0.1:43217', close: mocks.close,
+vi.mock('../src/dev/preview-bridge.js', () => ({ startProtectedPreviewSession: async () => ({
+  url: 'http://127.0.0.1:43217', close: mocks.close, beginStop: () => {},
 }) }));
 vi.mock('../src/dev/source-capture.js', () => ({ captureIsCurrent: async () => true,
   verifyCompilerSources: () => ({ ok: true }) }));
@@ -17,9 +17,16 @@ import { createLocalPreviewBuilder } from '../src/dev/preview-builder.js';
 import { DevCleanupError } from '../src/dev/cleanup.js';
 
 const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
-afterEach(() => vi.resetAllMocks());
+const builders = new Set<ReturnType<typeof createLocalPreviewBuilder>>();
+afterEach(async () => {
+  for (const build of builders) await build.dispose();
+  builders.clear();
+  vi.resetAllMocks();
+});
 
-async function setup(models: unknown[] | undefined, active = true, operations: unknown[] = [{}], pages: unknown[] = [{}], runtimeBindings?: ArtifactRuntimeBinding[]) {
+type Resources = Record<string, { bytes: Uint8Array; contentType: string }>;
+async function setup(models: unknown[] | undefined, active = true, operations: unknown[] = [{}], pages: unknown[] = [{}], runtimeBindings?: ArtifactRuntimeBinding[],
+  resourceEdit?: { beforeDigest?: (resources: Resources) => void; afterDigest?: (resources: Resources) => void }) {
   const sourceBindings = runtimeBindings === undefined ? {} : { runtimeBindings, modules: [{ path: 'app.js', js:
     `export const appDefinition={id:"Office",runtimeBindingOwners:["Office"],runtimeBindings:${JSON.stringify(runtimeBindings)}};` }] };
   const artifact = { ...sourceBindings, ...(models === undefined ? {} : { models }), sources: [], operations, pages, callables: [], requires: [] } as unknown as CompileArtifact;
@@ -28,9 +35,11 @@ async function setup(models: unknown[] | undefined, active = true, operations: u
   } as unknown as SingleFileCapture;
   const resources = Object.fromEntries(['browser/bootstrap.js', 'browser/can-style.css', 'browser/polling.js'].map(key =>
     [key, { bytes: new Uint8Array([1]), contentType: key.endsWith('.css') ? 'text/css' : 'application/javascript' }]));
+  resourceEdit?.beforeDigest?.(resources);
   const resourcesSha256 = hash(JSON.stringify({ version: 1, resources: Object.keys(resources).sort().map(key => ({
-    key, contentType: resources[key]!.contentType, bytes: 1, sha256: hash(resources[key]!.bytes),
+    key, contentType: resources[key]!.contentType, bytes: resources[key]!.bytes.length, sha256: hash(resources[key]!.bytes),
   })) }));
+  resourceEdit?.afterDigest?.(resources);
   const modules = { 'worker/main.js': 'main', 'worker/http-assets.js': 'assets', 'worker/mcp-handler.js': 'mcp',
     'worker/http-operations.js': 'ops', 'worker/artifact.js': `export const artifact = ${JSON.stringify(artifact)};\nexport const verdict = {"active":true};\n${JSON.stringify({ resourcesSha256 })}` };
   const sorted = Object.fromEntries(Object.entries(modules).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
@@ -63,8 +72,9 @@ async function setup(models: unknown[] | undefined, active = true, operations: u
         moduleCount: 5, sha256: hash(JSON.stringify({ mainModule: 'worker/main.js', modules: sorted })),
         mixedSha256: 'mixed', mcpBundleBytes: 3, httpOperationsBytes: 3 } as never }),
   });
+  builders.add(build);
   const failure = await build(artifact, capture, new TextEncoder().encode(JSON.stringify(artifact))).catch(error => error);
-  return { failure, probeReached, confirm, getD1Database, dbs, owners, bucket, r2Objects };
+  return { failure, probeReached, confirm, getD1Database, dbs, owners, bucket, r2Objects, build, artifact, capture };
 }
 
 it('model-free preview configures only global DB and confirms its real activation before probes', async () => {
@@ -102,14 +112,14 @@ it('retains failed serving startup cleanup and retries only unreleased resources
   try {
     expect(result.failure).toBeInstanceOf(DevCleanupError);
     expect(result.failure.cause).toBe(result.probeReached);
-    expect(mocks.close).toHaveBeenCalledTimes(1);
+    expect(mocks.close).not.toHaveBeenCalled();
     expect(existsSync(persistence)).toBe(true);
   } finally {
     mocks.dispose.mockResolvedValue(undefined);
     await result.failure.dispose();
   }
   expect(mocks.dispose).toHaveBeenCalledTimes(3);
-  expect(mocks.close).toHaveBeenCalledTimes(1);
+  expect(mocks.close).not.toHaveBeenCalled();
   expect(existsSync(persistence)).toBe(false);
 });
 
@@ -264,4 +274,36 @@ it('reports a missing real service implementation before activation or Worker al
   expect(result.failure).toMatchObject({ code:'SERVICE_IMPLEMENTATION_UNAVAILABLE' });
   expect(mocks.activate).not.toHaveBeenCalled();
   expect(mocks.start).not.toHaveBeenCalled();
+});
+
+it('owns the gateway across failed candidates until the session builder is stopped and disposed', async () => {
+  const { build, artifact, capture, probeReached } = await setup([]);
+  await expect(build(artifact, capture, new TextEncoder().encode(JSON.stringify(artifact)))).rejects.toBe(probeReached);
+  expect(mocks.close).not.toHaveBeenCalled();
+  const origins = mocks.start.mock.calls.filter((_, index) => index % 2 === 1).map(call => call[0].vars.CAN_AUTH_ORIGIN);
+  expect(origins).toEqual(['http://127.0.0.1:43217', 'http://127.0.0.1:43217']);
+  build.beginStop();
+  await expect(build(artifact, capture)).rejects.toMatchObject({ code: 'PREVIEW_STOPPING' });
+  await build.dispose();
+  await build.dispose();
+  expect(mocks.close).toHaveBeenCalledTimes(1);
+});
+
+it('admits exactly the optional nonempty development client with checked resource integrity', async () => {
+  const addClient = (resources: Resources) => {
+    resources['development/update-client.js'] = { bytes: new TextEncoder().encode('export {};'), contentType: 'application/javascript' };
+  };
+  const accepted = await setup([], true, [{}], [{}], undefined, { beforeDigest: addClient });
+  expect(accepted.failure).toBe(accepted.probeReached);
+  const controls: Array<{ beforeDigest: (resources: Resources) => void; afterDigest?: (resources: Resources) => void }> = [
+    { beforeDigest: resources => { addClient(resources); resources['development/update-client.js']!.contentType = 'text/plain'; } },
+    { beforeDigest: resources => { addClient(resources); resources['development/update-client.js']!.bytes = new Uint8Array(); } },
+    { beforeDigest: resources => { addClient(resources); resources['development/unknown.js'] = resources['development/update-client.js']!; } },
+    { beforeDigest: resources => { addClient(resources); delete resources['browser/bootstrap.js']; } },
+    { beforeDigest: addClient, afterDigest: resources => { resources['development/update-client.js']!.bytes[0] ^= 1; } },
+  ];
+  for (const control of controls) {
+    const result = await setup([], true, [{}], [{}], undefined, control);
+    expect(result.failure).toMatchObject({ code: 'RESOURCE_INVALID' });
+  }
 });

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { parsePreviewRoles, resolvePreviewRoles, type PreviewRoles } from "./preview-roles.js";
 import { assembleModules, importVerifiedAssemblyModule } from "../runtime/modules.js";
 import { realpathSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import type { D1Database } from "@cloudflare/workers-types";
 import { CONTRACTS_VERSION, type ActivationVerdict, type CompileArtifact, type CompatibilityDescriptor, type EnvironmentSelection } from "@canlang/contracts";
@@ -15,6 +16,9 @@ import { checkActivationInventory } from "@canlang/state/migration/activate";
 import { buildWorkInventory } from "@canlang/work/recovery";
 import { activate } from "../deploy/activate.js";
 import { buildOwnedDeployBundleWithAssets } from "../deploy/owned-bundle.js";
+import { InvariantProducerBundleCache, invariantProducerIdentity, INTERFACES_MCP_SERVER_DIST,
+  INTERFACES_HTTP_OPERATIONS_DIST, MCP_REGISTRY_DIST } from "../deploy/producer-bundles.js";
+import { resolveProducerFile } from "../deploy/producer-files.js";
 import { probeInstalledRuntime } from "../deploy/installed.js";
 import { RELEASE_VERSION } from "../release/stamp.js";
 import { startLocalDev } from "./local-run.js";
@@ -213,7 +217,7 @@ function checkedInstalledInputs(capture: SingleFileCapture): PortableBundleEvide
 export async function produceInstalledPortableBundle(request: LocalPreviewBundleRequest & {
   readonly commandLifetime?: LocalCommandLifetime;
   readonly signal?: AbortSignal;
-}): Promise<PortableBundleEvidence> {
+}, producerCache?: InvariantProducerBundleCache): Promise<PortableBundleEvidence> {
   const { artifact, capture, verdict, assets, commandLifetime } = request;
   request.signal?.throwIfAborted();
   commandLifetime?.checkpoint("installed bundle inputs");
@@ -223,7 +227,16 @@ export async function produceInstalledPortableBundle(request: LocalPreviewBundle
   }
   commandLifetime?.checkpoint("installed bundle source check");
   const nativeBinary = consumedInputs.find(input => input.name === "extra:esbuild")!.canonicalPath!;
+  const producerIdentity = producerCache === undefined ? undefined : invariantProducerIdentity(consumedInputs, [
+    ...[INTERFACES_MCP_SERVER_DIST, INTERFACES_HTTP_OPERATIONS_DIST, MCP_REGISTRY_DIST]
+      .map(specifier => realpathSync(resolveProducerFile(specifier, "build the installed producer packages"))),
+    realpathSync(createRequire(import.meta.url).resolve("esbuild")), nativeBinary, realpathSync(process.execPath),
+  ]);
+  const invariantProducers = producerIdentity === undefined ? undefined : producerCache!.get(producerIdentity);
   const bundle = await buildOwnedDeployBundleWithAssets(artifact, { verdict, assets,
+    development: { updateClient: true },
+    ...(producerIdentity === undefined ? {} : { invariantProducerIdentity: producerIdentity }),
+    ...(invariantProducers === undefined ? {} : { invariantProducers }),
     esbuildBinaryPath: nativeBinary,
     ...(request.signal === undefined ? {} : { signal: request.signal }),
     ...(commandLifetime === undefined ? {} : { commandLifetime }),
@@ -233,6 +246,7 @@ export async function produceInstalledPortableBundle(request: LocalPreviewBundle
   }
   request.signal?.throwIfAborted();
   commandLifetime?.checkpoint("installed bundle result");
+  if (producerIdentity !== undefined) producerCache!.remember(producerIdentity, bundle);
   return {
     bundle, captureEpochMaterial: capture.epochMaterial,
     artifactJsonSha256: digest(JSON.stringify(artifact)), consumedInputs,
@@ -307,6 +321,7 @@ export function localPreviewWorkerVars(): Readonly<Record<string, unknown>> {
 export function createInstalledLocalPreviewBuilder(previewRoles: PreviewRoles = {}, runtimeImplementations: LocalBindingImplementations = {},
   target: Pick<LocalPreviewBuilderOptions, "externalOrigin" | "onAllocated" | "persistenceRoot"> = {}) {
   const roles = parsePreviewRoles(previewRoles);
+  const producerCache = new InvariantProducerBundleCache();
   return createLocalPreviewBuilder({
     persistenceRoot: defaultPreviewStateRoot(),
     ...target,
@@ -317,7 +332,7 @@ export function createInstalledLocalPreviewBuilder(previewRoles: PreviewRoles = 
     },
     activationVerdict: (artifact, capture) => preflightLocalPreviewActivation(artifact, capture, runtimeImplementations, target.onAllocated),
     confirmRunningActivation: (artifact, capture, db, id, owner, identityDb) => localPreviewActivationVerdict(artifact, capture, db, id, owner, identityDb, runtimeImplementations),
-    produceBundle: produceInstalledPortableBundle,
+    produceBundle: request => produceInstalledPortableBundle(request, producerCache),
     seedLocalActors: (db, artifact, capture) => seedLocalPreviewActors(db, roles, artifact, capture),
     workerVarsForOrigin: localPreviewWorkerVars,
   });

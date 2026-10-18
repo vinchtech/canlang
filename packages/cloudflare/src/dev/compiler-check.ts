@@ -182,37 +182,42 @@ export async function compileCapturedSingleFile(capture: SingleFileCapture, sign
     if (!current) {
       return { kind: "capture_incomplete", reason: "inputs changed during compiler execution", capture };
     }
-    if (run.code !== 0 && run.code !== 10) {
-      return { kind: "tool_failure", reason: `compiler exited ${run.code ?? "without status"}: ${run.stderr.slice(0, 400)}`, capture };
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(run.stdout) as unknown;
-    } catch {
-      return { kind: "tool_failure", reason: "compiler returned invalid JSON", capture };
-    }
-    if (run.code === 0) {
-      try {
-        const artifact = parseArtifactText(run.stdout, `captured:${capture.compilerOperand}`).artifact;
-        const sources = artifact.sources.map(source => ({ path: source.path, sha256: source.sha256 }));
-        const verdict = verifyCompilerSources(capture, { complete: true, sources });
-        if (!verdict.ok) return { kind: "capture_incomplete", reason: verdict.reason, capture };
-        return { kind: "artifact", artifact, artifactBytes: new Uint8Array(run.stdoutBytes), capture };
-      } catch (error) {
-        return { kind: "tool_failure", reason: error instanceof Error ? error.message : String(error), capture };
-      }
-    }
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      return { kind: "tool_failure", reason: "compiler diagnostics envelope is not an object", capture };
-    }
-    const envelope = parsed as CompilerSourceReport & { readonly diagnostics?: readonly unknown[] };
-    const verdict = verifyCompilerSources(capture, envelope);
-    if (!verdict.ok) return { kind: "capture_incomplete", reason: verdict.reason, capture };
-    if (!Array.isArray(envelope.diagnostics)) {
-      return { kind: "tool_failure", reason: "compiler diagnostics are missing", capture };
-    }
-    return { kind: "diagnostics", envelope: envelope as CompilerSourceReport & { readonly diagnostics: readonly unknown[] }, capture };
+    return capturedCompilerResult(capture, run);
   } finally {
     await rm(staging, { recursive: true, force: true });
   }
+}
+
+/** Interpret only an already source-current captured compiler response. */
+function capturedCompilerResult(capture: SingleFileCapture, run: Awaited<ReturnType<typeof runStagedCompiler>>): CapturedCompileResult {
+  if (run.code !== 0 && run.code !== 10) {
+    return { kind: "tool_failure", reason: `compiler exited ${run.code ?? "without status"}: ${run.stderr.slice(0, 400)}`, capture };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(run.stdout) as unknown;
+  } catch {
+    return { kind: "tool_failure", reason: "compiler returned invalid JSON", capture };
+  }
+  if (run.code === 0) {
+    try {
+      const artifact = parseArtifactText(run.stdout, `captured:${capture.compilerOperand}`).artifact;
+      const sources = artifact.sources.map(source => ({ path: source.path, sha256: source.sha256 }));
+      const verdict = verifyCompilerSources(capture, { complete: true, sources });
+      if (!verdict.ok) return { kind: "capture_incomplete", reason: verdict.reason, capture };
+      return { kind: "artifact", artifact, artifactBytes: new Uint8Array(run.stdoutBytes), capture };
+    } catch (error) {
+      return { kind: "tool_failure", reason: error instanceof Error ? error.message : String(error), capture };
+    }
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return { kind: "tool_failure", reason: "compiler diagnostics envelope is not an object", capture };
+  }
+  const envelope = parsed as CompilerSourceReport & { readonly diagnostics?: readonly unknown[] };
+  const verdict = verifyCompilerSources(capture, envelope);
+  if (!verdict.ok) return { kind: "capture_incomplete", reason: verdict.reason, capture };
+  if (!Array.isArray(envelope.diagnostics)) {
+    return { kind: "tool_failure", reason: "compiler diagnostics are missing", capture };
+  }
+  return { kind: "diagnostics", envelope: envelope as CompilerSourceReport & { readonly diagnostics: readonly unknown[] }, capture };
 }

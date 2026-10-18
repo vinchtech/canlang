@@ -55,6 +55,32 @@ describe("actual default Worker static asset dispatch", () => {
     expect(await worker.dispatchFetch("https://example.test/assets/browser/%62ootstrap.js").then((value) => value.status)).toBe(404);
   }, 30_000);
 
+  it("serves the exact optional development leaf and refuses unknown, duplicate, changed-type and corrupt entries", async () => {
+    const make = () => buildDeployBundleWithAssets(fixture(), { verdict: { active: true }, assets: { browser: true },
+      development: { updateClient: true } });
+    const bundle = make();
+    const response = await start(bundle.modules).dispatchFetch("https://example.test/assets/development/update-client.js");
+    expect(response.status).toBe(200);
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(bundle.resources["development/update-client.js"]!.bytes);
+    for (const corruption of ["unknown", "duplicate", "type", "digest"] as const) {
+      const bad = make();
+      const marker = bad.modules[ARTIFACT_MODULE]!;
+      const offset = marker.lastIndexOf("export const browserAssets = ");
+      const selected = JSON.parse(marker.slice(offset + "export const browserAssets = ".length).trim().replace(/;$/, "")) as
+        { resources: Array<{ key: string; contentType: string; sha256: string }> };
+      const leaf = selected.resources.at(-1)!;
+      expect(leaf.key).toBe("development/update-client.js");
+      if (corruption === "unknown") leaf.key = "development/unknown.js";
+      if (corruption === "duplicate") selected.resources.push({ ...leaf });
+      if (corruption === "type") leaf.contentType = "text/plain";
+      if (corruption === "digest") leaf.sha256 = "0".repeat(64);
+      bad.modules[ARTIFACT_MODULE] = marker.slice(0, offset) + `export const browserAssets = ${JSON.stringify(selected)};\n`;
+      const refused = await start(bad.modules).dispatchFetch("https://example.test/assets/development/update-client.js");
+      expect(refused.status).toBe(500);
+      expect(await refused.text()).toContain(corruption === "digest" ? "manifest mismatch" : "invalid selected browser");
+    }
+  }, 30_000);
+
   it("preserves required bindings and inactive refusal without loading selected resources", async () => {
     const active = buildDeployBundleWithAssets(fixture(), { verdict: { active: true }, assets: { browser: true } });
     const missingBinding = start(active.modules, false);

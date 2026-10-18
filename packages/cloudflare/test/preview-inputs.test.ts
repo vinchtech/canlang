@@ -51,7 +51,7 @@ async function prepare() {
   root = await realpath(await mkdtemp(join(tmpdir(), 'can-preview-inputs-')));
   fixture.root = root;
   await writeFile(join(root, 'package.json'), '{}');
-  const names = ['cloudflare', 'contracts', 'interfaces', 'identity', 'files', 'state', 'ui', 'stdlib', 'values', 'work', 'services']
+  const names = ['cloudflare', 'contracts', 'interfaces', 'identity', 'files', 'state', 'ui', 'stdlib', 'values', 'work', 'work-kernel', 'services']
     .map(name => `@canlang/${name}`).concat(['@modelcontextprotocol/sdk', 'cookie', '@scure/base', 'csv-parse', '@noble/hashes/sha2.js', '@jridgewell/sourcemap-codec']);
   for (const name of names) {
     const path = join(root, 'required', encodeURIComponent(name));

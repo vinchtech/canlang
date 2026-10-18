@@ -287,6 +287,8 @@ export interface BrowserClient {
   stop(): void;
   /** Current context key (`data-can-context` on `<body>`, "" when absent). */
   contextKey(): string;
+  /** Adopt an authorized main render with fresh form authority, never a retained occurrence. */
+  applyFreshMain?(body: string, status: number, hydrate?: () => void): boolean;
 }
 
 interface BoundRegion {
@@ -403,17 +405,22 @@ function transferFormDraft(current: DomNode, next: DomNode, document: DocumentLi
   return focus;
 }
 
-function compatibleNode(current: DomNode, next: DomNode): boolean {
+function compatibleNode(current: DomNode, next: DomNode, freshForms = false): boolean {
   if (current.nodeType !== next.nodeType || current.tagName !== next.tagName) return false;
   const id = next.getAttribute?.('id');
   if (id !== undefined && id !== null && current.getAttribute?.('id') !== id) return false;
   if (['input', 'textarea', 'select'].includes(next.tagName?.toLowerCase() ?? '') &&
       ['id', 'name', 'type'].some((name) => current.getAttribute?.(name) !== next.getAttribute?.(name))) return false;
-  if (next.tagName?.toLowerCase() === 'form' && formIdentity(current) !== formIdentity(next)) return false;
+  if (next.tagName?.toLowerCase() === 'form' && (freshForms || formIdentity(current) !== formIdentity(next))) return false;
   return true;
 }
 
-function morphNode(current: DomNode, next: DomNode, document: DocumentLike, generatedForm = false, settledForm?: ElementLike, acceptedInputs?: DomNode): void {
+function retainFormOccurrence(current: DomNode, generatedForm: boolean, settledForm: ElementLike | undefined, freshForms: boolean): boolean {
+  if (freshForms || current === (settledForm as unknown)) return false;
+  return generatedForm || (current.tagName?.toLowerCase() === 'form' && current.getAttribute?.('data-can-generated-form') != null);
+}
+
+function morphNode(current: DomNode, next: DomNode, document: DocumentLike, generatedForm = false, settledForm?: ElementLike, acceptedInputs?: DomNode, freshForms = false): void {
   if (current.nodeType !== 1) { current.nodeValue = next.nodeValue; return; }
   const generatedUseId = current.getAttribute?.(GENERATED_VIEW_ATTR);
   if (generatedUseId) {
@@ -423,7 +430,7 @@ function morphNode(current: DomNode, next: DomNode, document: DocumentLike, gene
   const tag = current.tagName?.toLowerCase();
   // Exact metadata includes the comparison-only binding identity. Keeping the
   // occurrence retains its nonce/token/CSRF/version set and submit lifecycle.
-  const keepForm = current !== (settledForm as unknown) && (generatedForm || (tag === 'form' && current.getAttribute?.('data-can-generated-form') != null));
+  const keepForm = retainFormOccurrence(current, generatedForm, settledForm, freshForms);
   if (keepForm && current.getAttribute?.('data-can-form-feedback') != null) return;
   const editable = (tag === 'input' && current.getAttribute?.('type') !== 'hidden') || tag === 'textarea' || tag === 'select';
   const keepInput = editable && acceptedInputs?.contains?.(current) !== true && (document.activeElement === current as unknown as ElementLike ||
@@ -461,10 +468,10 @@ function morphNode(current: DomNode, next: DomNode, document: DocumentLike, gene
     let matched: DomNode | null = null;
     const id = child.getAttribute?.('id');
     if (id !== undefined && id !== null) {
-      matched = Array.from(current.childNodes).find((node) => compatibleNode(node, child)) ?? null;
-    } else if (anchor !== null && compatibleNode(anchor, child)) matched = anchor;
+      matched = Array.from(current.childNodes).find((node) => compatibleNode(node, child, freshForms)) ?? null;
+    } else if (anchor !== null && compatibleNode(anchor, child, freshForms)) matched = anchor;
     if (matched === null) {
-      const draftIdentity = draftFormIdentity(child);
+      const draftIdentity = freshForms ? null : draftFormIdentity(child);
       const previous = draftIdentity === null ? null : (id != null
         ? Array.from(current.childNodes).find(node => draftFormIdentity(node) === draftIdentity) ?? null
         : anchor !== null && draftFormIdentity(anchor) === draftIdentity ? anchor : null);
@@ -479,7 +486,7 @@ function morphNode(current: DomNode, next: DomNode, document: DocumentLike, gene
     }
     else {
       if (matched !== anchor) current.insertBefore(matched, anchor);
-      morphNode(matched, child, document, keepForm, settledForm, acceptedInputs);
+      morphNode(matched, child, document, keepForm, settledForm, acceptedInputs, freshForms);
     }
   }
   while (current.childNodes.length > desired.length) {
@@ -502,6 +509,10 @@ function morphNode(current: DomNode, next: DomNode, document: DocumentLike, gene
 
 /** Accept one same-context main partial; a settled form may adopt fresh request authority. */
 export function applyPollResponse(document: DocumentLike, region: ElementLike, body: string, status: number, settledForm?: ElementLike): boolean {
+  return applyMainResponse(document, region, body, status, settledForm, false);
+}
+
+function applyMainResponse(document: DocumentLike, region: ElementLike, body: string, status: number, settledForm: ElementLike | undefined, freshForms: boolean): boolean {
   if (status === 403) {
     // The admitted denial withdraws old actions; its body supplies no markup or
     // authority. Removing forms also detaches pending submission callbacks.
@@ -513,16 +524,23 @@ export function applyPollResponse(document: DocumentLike, region: ElementLike, b
     region.removeAttribute('data-can-poll');
     return false;
   }
-  if (status < 200 || status >= 300 || /<!doctype|<\/?(?:html|head|body)(?:\s|>)/i.test(body) || document.createElement === undefined) return false;
+  if (status < 200 || status >= 300) return false;
+  const incoming = parseMainRegion(document, region, body);
+  if (!incoming) return false;
+  morphNode(region as unknown as DomNode, incoming, document, false, settledForm, undefined, freshForms);
+  return true;
+}
+
+function parseMainRegion(document: DocumentLike, region: ElementLike, body: string): DomNode | null {
+  if (/<!doctype|<\/?(?:html|head|body)(?:\s|>)/i.test(body) || document.createElement === undefined) return null;
   const template = document.createElement('template') as { innerHTML: string; readonly content: DomNode };
   template.innerHTML = body;
   const significant = Array.from(template.content.childNodes).filter((node) => node.nodeType === 1 || (node.nodeValue ?? '').trim() !== '');
   const incoming = significant[0];
   if (significant.length !== 1 || incoming?.tagName?.toLowerCase() !== 'main' || incoming.getAttribute?.('id') !== region.getAttribute('id') ||
       incoming.getAttribute?.('data-can-context') !== region.getAttribute('data-can-context') ||
-      incoming.getAttribute?.('data-can-poll-context') !== region.getAttribute('data-can-poll-context') || incoming.querySelector?.('script') !== null) return false;
-  morphNode(region as unknown as DomNode, incoming, document, false, settledForm);
-  return true;
+      incoming.getAttribute?.('data-can-poll-context') !== region.getAttribute('data-can-poll-context') || incoming.querySelector?.('script') !== null) return null;
+  return incoming;
 }
 
 function bindPollRegion(
@@ -1496,6 +1514,20 @@ export function startBrowserClient(options: BrowserClientOptions): BrowserClient
       const location = options.window.location;
       return `${ownerKey}|${pageKey}|${location.pathname ?? ''}${location.search ?? ''}`;
     },
+    applyFreshMain: (body, status, hydrate) => {
+      if (stopped || [...document.querySelectorAll('[data-can-submit-state="pending"],form[aria-busy="true"],[data-can-once][disabled],.htmx-request')].length) return false;
+      const region = document.getElementById('can-main');
+      if (!region) return false;
+      cancelRefresh();
+      for (let index = bound.length - 1; index >= 0; index--) {
+        const entry = bound[index];
+        if (entry?.binder === 'poll-region') { bound.splice(index, 1); entry.stop(); }
+      }
+      const applied = applyMainResponse(document, region, body, status, undefined, true);
+      if (applied) hydrate?.();
+      client.rescan();
+      return status === 403 || applied;
+    },
     rescan: (restartPolling = false) => {
       if (stopped) {
         return;
@@ -1628,6 +1660,8 @@ export function startNativeBrowserClient(native: NativeWindow): BrowserClient {
   const existing = NATIVE_CLIENTS.get(native.document as object);
   if (existing !== undefined) return existing;
   let suspended = false;
+  const mainPortKey = Symbol.for('can.ui.authorized-main.v1');
+  const documentPort = native.document as unknown as Record<symbol, unknown>;
   const windowRef: WindowLike = {
     document: native.document, location: native.location,
     get innerWidth() { return native.innerWidth ?? 1024; },
@@ -1665,6 +1699,7 @@ export function startNativeBrowserClient(native: NativeWindow): BrowserClient {
       return release;
     },
   });
+  const mainPort = { apply: (body: string, status: number, hydrate?: () => void) => client.applyFreshMain?.(body, status, hydrate) ?? false };
   let observer: InstanceType<NonNullable<NativeWindow['MutationObserver']>> | null = null;
   const releaseListeners: Array<() => void> = [];
   let releaseVisibility: (() => void) | null = null;
@@ -1675,6 +1710,7 @@ export function startNativeBrowserClient(native: NativeWindow): BrowserClient {
     if (stopped) return;
     stopped = true;
     if (NATIVE_CLIENTS.get(native.document as object) === handle) NATIVE_CLIENTS.delete(native.document as object);
+    if (documentPort[mainPortKey] === mainPort) delete documentPort[mainPortKey];
     const ownedObserver = observer;
     observer = null;
     const visibilityListener = releaseVisibility;
@@ -1708,6 +1744,7 @@ export function startNativeBrowserClient(native: NativeWindow): BrowserClient {
     releaseListeners.push(() => native.removeEventListener('pageshow', pageShow));
     native.addEventListener('pageshow', pageShow);
     NATIVE_CLIENTS.set(native.document as object, handle);
+    documentPort[mainPortKey] = mainPort;
     return handle;
   } catch (error) {
     try { unload(); } catch { /* The acquisition failure remains operative. */ }

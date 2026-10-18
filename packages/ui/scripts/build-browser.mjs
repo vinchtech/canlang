@@ -43,6 +43,7 @@ const packageRoot = join(here, "..");
 const distUi = join(packageRoot, "dist", "src");
 const distBrowserSrc = join(distUi, "browser");
 const outDir = join(packageRoot, "dist", "browser");
+const developmentOutDir = join(packageRoot, "dist", "development");
 
 /** Pinned daisyUI version (mirrors package.json devDependency + themes.css). */
 const PINNED_DAISYUI_VERSION = "5.7.47";
@@ -122,6 +123,23 @@ if (
   fail("browser bundle must emit exactly bootstrap.js and polling.js");
 }
 
+// Local previews explicitly select this separate resource. Never add it to the
+// release browser manifest or the ordinary bootstrap dependency closure.
+let developmentClient;
+try {
+  const { build } = pkgRequire("esbuild");
+  developmentClient = await build({
+    entryPoints: [join(distBrowserSrc, "development-update-entry.js")],
+    outfile: join(developmentOutDir, "update-client.js"),
+    bundle: true, platform: "browser", format: "esm", packages: "bundle",
+    metafile: true, write: false,
+  });
+  if (developmentClient.outputFiles.length !== 1 ||
+      Object.values(developmentClient.metafile.outputs).some(output => output.imports.some(dependency => dependency.external))) {
+    fail("development update client must be one self-contained module");
+  }
+} catch (error) { fail(`cannot bundle development update client — ${error.message}`); }
+
 // 4. Catalog version bound against (informational join).
 const catalogJs = join(distUi, "catalog.js");
 if (!existsSync(catalogJs)) {
@@ -149,6 +167,8 @@ for (const file of readdirSync(join(packageRoot, "src", "browser"))) {
 
 // 6. Assemble + install.
 mkdirSync(outDir, { recursive: true });
+mkdirSync(developmentOutDir, { recursive: true });
+writeFileSync(join(developmentOutDir, "update-client.js"), developmentClient.outputFiles[0].contents);
 const daisyCss = readFileSync(daisyCssPath, "utf8");
 const themesCss = readFileSync(join(packageRoot, "themes.css"), "utf8");
 const sourceCss = readFileSync(join(packageRoot, "src", "browser", "style.css"), "utf8");

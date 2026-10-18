@@ -1,4 +1,5 @@
 import { LocalCommandInterrupted, type LocalCommandLifetime } from "../cli/command-lifetime.js";
+import { createDevelopmentChangeFacts, type DevelopmentChangeFacts } from "../dev/change-classification.js";
 /**
  * P-B deploy bundler: `CompileArtifact` + built dists -> portable workerd
  * module map (the deploy `main` and everything it imports).
@@ -117,6 +118,9 @@ import { STDLIB_SPECIFIER, UI_SPECIFIER, type AssembledModules } from "../runtim
 import { assertSavedUnitImports, isRelativeImportSpecifier as isRelativeSpecifier, rewriteModuleImports, scanModuleImports, validateArtifactModuleImports } from "./module-imports.js";
 import { composeModuleMap } from "./module-maps.js";
 import { nativeUiQueryFacadeSource } from "../runtime/native-ui-query.js";
+import { assertInvariantProducerBundles, INTERFACES_MCP_SERVER_DIST, INTERFACES_HTTP_OPERATIONS_DIST, MCP_REGISTRY_DIST,
+  MCP_BUNDLE_MARKERS, HTTP_BUNDLE_MARKERS, type InvariantProducerBundles } from "./producer-bundles.js";
+export { INTERFACES_MCP_SERVER_DIST, INTERFACES_HTTP_OPERATIONS_DIST, MCP_REGISTRY_DIST, MCP_BUNDLE_MARKERS, HTTP_BUNDLE_MARKERS } from "./producer-bundles.js";
 
 /** Main module key: the deployed worker entry within the module map. */
 export const DEPLOY_MAIN_MODULE = "worker/main.js";
@@ -231,43 +235,6 @@ function runBrowserBundle(entry: string, output: string, lifetime?: LocalCommand
 /** Thrown error `code` when the built worker entry is missing. */
 export const WORKER_MAIN_MISSING = "worker-main-missing";
 
-/** Real-producer dists the MCP bundle is byte-built from (never stubbed). */
-export const INTERFACES_MCP_SERVER_DIST = "@canlang/interfaces/mcp/server";
-/** Real-producer dist the HTTP operations bundle is byte-built from (never stubbed). */
-export const INTERFACES_HTTP_OPERATIONS_DIST = "@canlang/interfaces/http/operations";
-export const MCP_REGISTRY_DIST = "@canlang/cloudflare/runtime/mcp-registry";
-
-/**
- * Marker check, mirroring the e2e loader: the bundle MUST still export the
- * real handler chain after bundling, and MUST carry its own IdentityError
- * copy (see the `instanceof` invariant above) — a skewed bundle refuses.
- */
-export const MCP_BUNDLE_MARKERS: readonly string[] = [
-  "createMcpHandler",
-  "createArtifactRegistry",
-  "createArtifactCatalog",
-  "IdentityError",
-];
-
-/**
- * C3 marker set for the HTTP operations bundle: the real op chain and
- * the bundle's own `IdentityError` copy (the op handler catches
- * `IdentityError` from request identity resolution, so the same
- * no-mixing invariant as MCP applies).
- */
-export const HTTP_BUNDLE_MARKERS: readonly string[] = [
-  "receiverFromIdentity",
-  "handleOperationRequest",
-  "handlePageRequest",
-  "handlePagePreferencePost",
-  "handleAuthRequest",
-  "parseJsonBody",
-  "JSON_BODY_MAX_BYTES",
-  "SESSION_EXPIRES_MS",
-  "createSourceFormBindings",
-  "IdentityError",
-];
-
 interface VendorTree {
   directory: URL;
   prefix: string;
@@ -305,6 +272,12 @@ const TEST_ONLY_VENDOR_KEYS: ReadonlySet<string> = new Set([
 /** Native Node comparison is a production host leaf, never a Worker module. */
 const NODE_HOST_VENDOR_KEYS: ReadonlySet<string> = new Set([
   "vendor/identity/sessions/comparison-node.js",
+  // Development browser entries ship only as an explicitly selected resource.
+  "vendor/ui/browser/development-updates.js",
+  "vendor/ui/browser/development-update-entry.js",
+  "vendor/ui/browser/development-stylesheet.js",
+  "vendor/ui/browser/development-page.js",
+  "vendor/ui/browser/development-page.js",
 ]);
 
 /** Exact pinned browser entries resolved from the packages that own them. */
@@ -409,6 +382,9 @@ export interface BundleExecutionOptions {
 }
 
 export interface BuildDeployBundleOptions extends BundleExecutionOptions {
+  /** Session-owned completed invariant output, qualified by the captured closure. */
+  invariantProducers?: InvariantProducerBundles;
+  invariantProducerIdentity?: string;
   commandLifetime?: LocalCommandLifetime;
   /** @deprecated Ignored. Producer files resolve through installed package exports. */
   repoRoot?: string;
@@ -1464,8 +1440,14 @@ export function buildDeployBundle(
   modules[JUDGMENT_SPECIFICATION_VENDOR_ENTRY] = rewriteVendorImports(readFileSync(
     resolveProducerFile(JUDGMENT_SPECIFICATION_SOURCE_SPECIFIER, "bun run --filter @canlang/services build"), "utf8",
   ), JUDGMENT_SPECIFICATION_VENDOR_ENTRY);
-  modules[MCP_HANDLER_MODULE] = buildMcpBundle(undefined, options.commandLifetime, options);
-  modules[HTTP_OPERATIONS_MODULE] = buildHttpOperationsBundle(undefined, options.commandLifetime, options);
+  if (options.invariantProducers !== undefined) {
+    assertInvariantProducerBundles(options.invariantProducers, options.invariantProducerIdentity);
+    modules[MCP_HANDLER_MODULE] = options.invariantProducers.mcp.contents;
+    modules[HTTP_OPERATIONS_MODULE] = options.invariantProducers.http.contents;
+  } else {
+    modules[MCP_HANDLER_MODULE] = buildMcpBundle(undefined, options.commandLifetime, options);
+    modules[HTTP_OPERATIONS_MODULE] = buildHttpOperationsBundle(undefined, options.commandLifetime, options);
+  }
   modules[ARTIFACT_MODULE] = renderStagedDeployment(
     artifact,
     portableAssembledModules(artifact.modules.map((mod) => mod.path), stagedArtifact.sourceMaps),
@@ -1790,10 +1772,14 @@ function writeCheckedDeployBundleMixed(bundle: MixedDeployBundle, outDir: string
 /** Optional package assets do not select or initialize a runtime backend. */
 export interface BuildPackageDeployBundleOptions extends BuildDeployBundleOptions {
   assets?: PackageAssetSelection;
+  /** Local development only; release bundle callers leave this absent. */
+  development?: { updateClient: true };
 }
 
 /** Worker modules/WASM and separately served browser resources. */
 export interface PackageDeployBundle extends MixedDeployBundle {
+  /** Checked local-development compatibility facts; absent in release builds. */
+  developmentFacts?: DevelopmentChangeFacts;
   resources: Record<string, PackageResource>;
   /** Digest of sorted resource keys, content types, byte lengths and hashes. */
   resourcesSha256: string;
@@ -1935,6 +1921,37 @@ function buildGeneratedBrowserClient(artifact: CompileArtifact, lifetime?: Local
   } finally { rmSync(workDir, { recursive: true, force: true }); }
 }
 
+/** Development resources are explicitly selected and stay outside release output. */
+function addDevelopmentUpdateClient(resources: Record<string, PackageResource>, options: BuildPackageDeployBundleOptions): void {
+  if (options.development?.updateClient === true) {
+    if (options.assets?.browser !== true) throw new Error("deploy bundle: development update client needs browser assets");
+    const directory = realpathSync(fileURLToPath(uiDistribution.development));
+    const client = realpathSync(join(directory, "update-client.js"));
+    if (dirname(client) !== directory || !statSync(client).isFile()) throw new Error("deploy bundle: invalid development update client producer");
+    const bytes = new Uint8Array(readFileSync(client));
+    if (bytes.length === 0) throw new Error("deploy bundle: empty development update client producer");
+    resources["development/update-client.js"] = { bytes, contentType: "application/javascript" };
+  }
+}
+
+/** Validate and append checked generated sheets to the canonical browser CSS. */
+function appendGeneratedStyles(artifact: CompileArtifact, resources: Record<string, PackageResource>): void {
+  const baseCss = resources["browser/can-style.css"];
+  if (baseCss === undefined) throw new Error("deploy bundle: generated styles need the canonical browser stylesheet");
+  const paths = new Set<string>();
+  const css: string[] = [];
+  for (const sheet of artifact.stylesheets ?? []) {
+    if (paths.has(sheet.path) || sheet.path !== `can.generated/${sheet.owner.unitId}/style.css` ||
+        sha256Bytes(new TextEncoder().encode(sheet.css)) !== sheet.sha256) {
+      throw new Error(`deploy bundle: invalid generated stylesheet ${JSON.stringify(sheet.path)}`);
+    }
+    paths.add(sheet.path);
+    css.push(sheet.css);
+  }
+  resources["browser/can-style.css"] = { ...baseCss,
+    bytes: new TextEncoder().encode(`${new TextDecoder().decode(baseCss.bytes)}\n${css.join("\n")}\n`) };
+}
+
 /**
  * Resolve explicit assets from the installed owning packages. Binding JS uses
  * the same vendor rewrite/link checks as ordinary producers. Browser resources
@@ -1949,22 +1966,10 @@ export function buildDeployBundleWithAssets(
   const base = buildDeployBundle(artifact, options);
   const modules = { ...base.modules };
   const resources = snapshotResources(assets.resources);
+  addDevelopmentUpdateClient(resources, options);
   if (options.assets?.browser === true) Object.assign(resources, generatedStyleResources(artifact));
   if (options.assets?.browser === true && (artifact.stylesheets?.length ?? 0) > 0) {
-    const baseCss = resources["browser/can-style.css"];
-    if (baseCss === undefined) throw new Error("deploy bundle: generated styles need the canonical browser stylesheet");
-    const paths = new Set<string>();
-    const css: string[] = [];
-    for (const sheet of artifact.stylesheets ?? []) {
-      if (paths.has(sheet.path) || sheet.path !== `can.generated/${sheet.owner.unitId}/style.css` ||
-          sha256Bytes(new TextEncoder().encode(sheet.css)) !== sheet.sha256) {
-        throw new Error(`deploy bundle: invalid generated stylesheet ${JSON.stringify(sheet.path)}`);
-      }
-      paths.add(sheet.path);
-      css.push(sheet.css);
-    }
-    resources["browser/can-style.css"] = { ...baseCss,
-      bytes: new TextEncoder().encode(`${new TextDecoder().decode(baseCss.bytes)}\n${css.join("\n")}\n`) };
+    appendGeneratedStyles(artifact, resources);
   }
   if (options.assets?.browser === true) {
     const generatedClient = buildGeneratedBrowserClient(artifact, options.commandLifetime, options);
@@ -1997,7 +2002,11 @@ export function buildDeployBundleWithAssets(
   }, assets.binaries);
   assertPackageOutputLayout(mixed.modules, mixed.binaries, resources);
   options.commandLifetime?.checkpoint("deploy package bundle verified");
-  return { ...mixed, resources, resourcesSha256: resourceDigest };
+  const bundle: PackageDeployBundle = { ...mixed, resources, resourcesSha256: resourceDigest };
+  if (options.development !== undefined) {
+    bundle.developmentFacts = createDevelopmentChangeFacts(artifact, bundle, options.invariantProducerIdentity, options.verdict);
+  }
+  return bundle;
 }
 
 /** Validate the complete resource/module layout before creating the output. */

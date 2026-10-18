@@ -23,6 +23,11 @@ test("owned portable build returns a genuine browser bundle loadable by workerd"
   assert.ok(bundle.mcpBundleBytes > 100_000);
   assert.ok(bundle.httpOperationsBytes > 10_000);
   assert.ok(bundle.resources["browser/bootstrap.js"]!.bytes instanceof Uint8Array);
+  assert.equal(bundle.resources["development/update-client.js"], undefined);
+  assert.equal(bundle.modules["vendor/ui/browser/development-updates.js"], undefined);
+  assert.equal(bundle.modules["vendor/ui/browser/development-update-entry.js"], undefined);
+  assert.equal(bundle.modules["vendor/ui/browser/development-stylesheet.js"], undefined);
+  assert.equal(bundle.modules["vendor/ui/browser/development-page.js"], undefined);
   const dev = await startLocalDev({
     workerName: "owned-bundle", compatibilityDate: PINNED_COMPATIBILITY_DATE,
     mainModule: bundle.mainModule, modules: bundle.modules,
