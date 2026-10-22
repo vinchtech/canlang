@@ -1491,3 +1491,19 @@ package invoices
         assert!(diagnostics.iter().any(|diagnostic|diagnostic.code=="E6008"),"{name}: {diagnostics:?}");
     }
 }
+
+#[test]
+fn optional_customer_helper_domains_keep_original_source_and_ir_owners() {
+    let source = include_str!("fixtures/source-require-optional-customer.can");
+    let (db, program, original, catalog) = fixture_source("source-require-optional-customer.can", source);
+    for owner in ["events.check_register", "rent_reservations.link_legacy"] {
+        let id = item(&original, owner).id;
+        eprintln!("OPTIONAL {owner}: {:?}", original.scenario_disclosures.get(&id));
+    }
+    let (artifact, diagnostics) = prepared_artifact(&program, &db, &catalog);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    for owner in ["events.check_register", "rent_reservations.link_legacy"] {
+        let operation = artifact["operations"].as_array().unwrap().iter().find(|value|value["name"]==owner).unwrap();
+        assert!(operation["result"]["disclosure"].is_object(), "{owner}: {operation}");
+    }
+}
