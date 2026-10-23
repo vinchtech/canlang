@@ -89,3 +89,5 @@ export { projectReadScenarioQueryResult } from './scenario-receipt.js';
 export { bindScenarioSourceSendDataProducer, executeScenarioSourceSendData, executeScenarioSourceSendQuery, type ScenarioSourceSendDataSource } from "./scenario-receipt.js";
 
 export { bindScenarioSourceEmitDataProducer, executeScenarioSourceEmitData, executeScenarioSourceEmitQuery, consumeScenarioSourceEmitData, type ScenarioSourceEmitDataSource } from './scenario-receipt.js';
+
+export { bindScenarioSourceLetDataProducer, executeScenarioSourceLetData, type ScenarioSourceLetDataSource } from "./scenario-receipt.js";

@@ -27,6 +27,12 @@ pub(super) fn plain_value(ir:&IrProgram,ty:&ResolvedType,depth:usize)->bool{
 // observation, File, reference or provider receipt into an egress value.
 pub(super) fn send_value(ir:&IrProgram,value:&TypedExpr,values:&BTreeSet<String>,depth:usize)->bool{
     if depth>=32{return false;}
+    if let IrExpr::Member{base,field}=&value.expr
+        &&field=="id"&&value.ty==ResolvedType::Scalar(Scalar::Text)&&base.ty==ResolvedType::OperationContext
+        &&let IrExpr::Member{base:context,field:operation}=&base.expr
+        &&operation=="operation"&&context.ty==ResolvedType::Unknown&&matches!(&context.expr,IrExpr::Name(name)if name=="c"){
+        return true;
+    }
     let child=|value:&TypedExpr|send_value(ir,value,values,depth+1);
     // Effect argument objects retain their owning checked operation schema;
     // their aggregate IR carrier can be Unknown while every slot is typed.
@@ -65,7 +71,7 @@ struct Reads {
     aggregates:bool,
     derived:BTreeMap<String,BTreeMap<String,String>>,
 }
-fn data_type(ir:&IrProgram,ty:&ResolvedType)->Option<String>{match ty{
+pub(super) fn data_type(ir:&IrProgram,ty:&ResolvedType)->Option<String>{match ty{
     ResolvedType::Scalar(scalar)if !matches!(scalar,Scalar::File|Scalar::Secret|Scalar::Member|Scalar::Json|Scalar::Bytes|Scalar::Url|Scalar::Locale)=>Some(scalar.as_str().into()),
     ResolvedType::Enum{owner:Some(id),cases}if !cases.is_empty()=>Some(ir.items.get(id.0 as usize)?.canonical.clone()),
     ResolvedType::Enum{owner:None,cases}if !cases.is_empty()=>Some(format!("enum({})",cases.join(","))),
@@ -264,7 +270,7 @@ impl Reads {
 }
 
 pub(super) fn source_only_data_sends(ir:&IrProgram,owner:&IrItem,context:&super::scenario_decisions::FreshSourceContext<'_>,
-    requires:&HashMap<Span,serde_json::Value>,module:&str)->Option<HashMap<Span,serde_json::Value>>{
+    requires:&HashMap<Span,serde_json::Value>,let_data:&HashMap<Span,serde_json::Value>,module:&str)->Option<HashMap<Span,serde_json::Value>>{
     let IrItemKind::Scenario{params,effects,hook:None,read:false,trusted:false,..}=&owner.kind else{return None;};
     let source=requires.values().find(|source|source["owner"]==owner.canonical)?["source"].clone();
     super::scenario_decisions::same_scenario_semantics(context.original(),ir,context.fresh(),owner)?;
@@ -277,9 +283,9 @@ pub(super) fn source_only_data_sends(ir:&IrProgram,owner:&IrItem,context:&super:
         }else if plain_value(ir,ty,0){env.values.insert(param.name.clone());}
     }
     fn walk(ir:&IrProgram,context:&super::scenario_decisions::FreshSourceContext<'_>,owner:&IrItem,body:&[IrStmt],env:&mut Environment,
-        models:&BTreeMap<String,SymbolId>,source:&serde_json::Value,module:&str,output:&mut HashMap<Span,serde_json::Value>){
+        models:&BTreeMap<String,SymbolId>,let_data:&HashMap<Span,serde_json::Value>,source:&serde_json::Value,module:&str,output:&mut HashMap<Span,serde_json::Value>){
         for statement in body{match statement{
-            IrStmt::Let{name,value,..}=>{let pure=send_value(ir,value,&env.values,0);env.values.remove(name);env.roots.remove(name);if pure{env.values.insert(name.clone());}},
+            IrStmt::Let{name,value,span}=>{let pure=send_value(ir,value,&env.values,0)||let_data.contains_key(span);env.values.remove(name);env.roots.remove(name);if pure{env.values.insert(name.clone());}},
             IrStmt::Send{operation,deployment_binding:Some(binding),args,when:None,span,..}=>{
                 let mut reads=Reads::default();
                 if reads.read(ir,context,args,env,0).is_none()||reads.fields.is_empty()||reads.fields.len()>200{continue;}
@@ -296,12 +302,12 @@ pub(super) fn source_only_data_sends(ir:&IrProgram,owner:&IrItem,context:&super:
                 if !reads.queries.is_empty(){value["queries"]=serde_json::json!(reads.queries.values().collect::<Vec<_>>());}
                 output.insert(*span,value);
             },
-            IrStmt::If{then_branch,else_branch,..}=>{walk(ir,context,owner,then_branch,&mut env.clone(),models,source,module,output);walk(ir,context,owner,else_branch,&mut env.clone(),models,source,module,output);},
-            IrStmt::Match{arms,..}=>for arm in arms{walk(ir,context,owner,&arm.body,&mut env.clone(),models,source,module,output);},
+            IrStmt::If{then_branch,else_branch,..}=>{walk(ir,context,owner,then_branch,&mut env.clone(),models,let_data,source,module,output);walk(ir,context,owner,else_branch,&mut env.clone(),models,let_data,source,module,output);},
+            IrStmt::Match{arms,..}=>for arm in arms{walk(ir,context,owner,&arm.body,&mut env.clone(),models,let_data,source,module,output);},
             _=>{},
         }}
     }
-    let mut output=HashMap::new();walk(ir,context,owner,effects,&mut env,&models,&source,module,&mut output);Some(output)
+    let mut output=HashMap::new();walk(ir,context,owner,effects,&mut env,&models,let_data,&source,module,&mut output);Some(output)
 }
 
 pub(super) fn source_only_data_emits(ir:&IrProgram,owner:&IrItem,context:&super::scenario_decisions::FreshSourceContext<'_>,
