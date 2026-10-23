@@ -1,0 +1,45 @@
+app MoveProbe uses=[rent_reservations]
+package rent_catalog
+ Given
+  export Location {active:bool=true}
+  policy Location read=members
+ When
+ Then
+package employee
+ use rent_catalog {Location}
+ Given
+  export Employee {user:user,active:bool=true,operator_wide:bool=false,home:Location,locations:Location[]=[]}
+  export derive can_work(person:user,location:Location):bool = any(Employee as e,e.user==person and e.active and active_member(person,team) and (e.operator_wide or e.home==location or location in e.locations))
+  policy Employee read=members
+ When
+ Then
+package customer
+ use rent_catalog {Location}
+ Given
+  export Customer {kind:enum(individual,company),locations:Location[],active:bool=true}
+  export Contact in Customer {account:user?,verified:bool=false}
+  export CompanyRole in Customer {account:user,role:enum(administrator,booker,billing),locations:Location[],active:bool=true}
+  export derive has_location_role(person:user,org:Customer,role:CompanyRole.role,location:Location):bool = any(org.CompanyRole as grant,grant.account==person and grant.role==role and grant.active and location in grant.locations)
+  export derive owns(person:user,org:Customer):bool = org.kind==individual and any(org.Contact as contact,contact.account==person and contact.verified)
+  policy Customer read=members
+  policy Contact read=members
+  policy CompanyRole read=members
+ When
+ Then
+package rent_reservations
+ use rent_catalog {Location}
+ use employee {can_work}
+ use customer {Customer,owns,has_location_role}
+ Given
+  role reservation_manager
+  Resource {location:Location}
+  Booking in Resource {account:user,customer:Customer,active:bool=true}
+  derive may_reserve(account:user,customer:Customer,resource:Resource):bool = customer.active and resource.location in customer.locations and (owns(account,customer) or has_location_role(account,customer,booker,resource.location) or has_location_role(account,customer,administrator,resource.location))
+  derive may_move(booking:Booking):bool = may_reserve(booking.account,booking.customer,booking.parent) or (booking.customer.active and booking.parent.location in booking.customer.locations and reservation_manager and can_work(actor,booking.parent.location))
+  policy Resource read=members
+  policy Booking read=members
+ When
+  scenario move(booking:Booking) by=authenticated
+   require may_move(booking)
+   do set booking {active=false}
+ Then
