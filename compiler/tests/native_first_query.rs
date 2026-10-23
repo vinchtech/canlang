@@ -2080,3 +2080,12 @@ fn declared_contract_send_seals_constructor_nested_schema_and_authored_defaults(
         assert!(diagnostics.iter().any(|diagnostic|diagnostic.code=="E6008"),"{name}: {diagnostics:?}");
     }
 }
+
+#[test]
+fn constructor_count_probe_debug() {
+ let source=include_str!("fixtures/zz-count-probe.can");
+ let (db,program,ir,catalog)=fixture_source("zz-count-probe.can",source);
+ let owner=item(&ir,"rent_reservations.restore");
+ eprintln!("COUNTDEBUG {:?}",ir.scenario_disclosures.get(&owner.id));
+ let (_,diagnostics)=prepared_artifact(&program,&db,&catalog);eprintln!("COUNTDIAG {diagnostics:?}");
+}

@@ -2187,6 +2187,11 @@ fn checked_query_plan_full(
     if let Some(plan) = any_helper_plan(prepared, ir, owner, db, entry_module) {
         return Some(plan);
     }
+    if let Some(counts)=super::scenario_receipts::constructor_count_queries(source) {
+        let [count]=counts.as_slice() else{return None;};
+        prepared.decisions(owner)?;
+        return checked_count_query_plan(program,ir,owner,count,db,entry_module,source_context);
+    }
     if queries
         .iter()
         .any(|query| query.first.is_some() || query.count.is_some())
