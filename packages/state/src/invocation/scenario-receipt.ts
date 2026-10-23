@@ -2103,7 +2103,7 @@ export function bindScenarioSourceLoopProducer(def:GeneratedOperationDef,value:S
     if(Object.hasOwn(loop,'condition')){
       const condition=object(loop['condition'],['node','statement']);
       for(const raw of [condition['node'],condition['statement']]){const at=object(raw,['start','end']);if(!Number.isSafeInteger(at['start'])||!Number.isSafeInteger(at['end'])||Number(at['start'])<Number(node['start'])||Number(at['end'])>Number(node['end'])||Number(at['start'])>=Number(at['end']))return invalid('Loop condition lost its exact original statement.');}
-      if(loop['writes']!==1||loop['sends']!==0)return invalid('Conditional source loop needs its one original SET.');
+      if(loop['writes']!==1||loop['sends']!==0)return invalid('Conditional source loop needs its one original write.');
     }
     ids.add(id);maximum+=Number(loop['maximum']);sends+=Number(loop['maximum'])*Number(loop['sends']);
   }
@@ -2118,6 +2118,12 @@ function sourceBodyLoopLimits(def:GeneratedOperationDef):{readonly maxRows:numbe
   // Each authentic write refreshes all issued owner carriers; these reads are
   // quadratic in the finite source/body census, in addition to field work.
   return Object.freeze({maxRows,maxWrites,maxWork:maxRows*(MAX_ITEMS*2+maxWrites*2)});
+}
+function sourceBodyLoopGuardLimit(def:GeneratedOperationDef):number{
+  // Only the installed original conditional item census contributes repeated
+  // observers. Ordinary owners retain their existing guard limit.
+  return MAX_ITEMS+(sourceBodyLoopProducers.get(def)?.loops.reduce((total,loop)=>total+
+    (loop.condition===undefined?0:loop.maximum),0)??0);
 }
 export async function executeScenarioSourceLoop(call:AdmittedCall,store:StoragePort,input:{readonly id:string;
   readonly predicate:null|((row:StoredRow,ancestors?:readonly StoredRow[])=>Promise<boolean>)}):Promise<readonly StoredRow[]>{
@@ -6705,7 +6711,7 @@ export async function executeScenarioReceiptRequire(call: AdmittedCall, store: S
     const stage=owner?.stage;
     if (owner === undefined || owner.session === null || !staged&&owner.stage !== 0 || owner.busy ||
         state.pending !== 0 || state.returnId !== null || owner.executingCall !== call ||
-        owner.callGuards.length >= MAX_ITEMS) {
+        owner.callGuards.length >= sourceBodyLoopGuardLimit(call.def as GeneratedOperationDef)) {
       return invalid('source control needs its actual quiescent owner stage.');
     }
     const original = deepFreeze(dataCopy(input.original));

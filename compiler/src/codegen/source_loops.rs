@@ -159,19 +159,15 @@ fn body_counts(ir:&IrProgram,context:&super::scenario_decisions::FreshSourceCont
 pub(super) fn collect(ir:&IrProgram,owner:&IrItem,context:&super::scenario_decisions::FreshSourceContext<'_>,
     requires:&HashMap<Span,serde_json::Value>,module:&str)->Option<serde_json::Value>{
     let source=&requires.values().find(|source|source["owner"]==owner.canonical)?["source"];
-    let plan=collect_from_source(ir,owner,context,source,module)?;
-    // Each selected item's original IF retains its own final guard. Keep the
-    // complete authored worst case within State's existing guard census.
-    let guards=requires.values().filter(|source|source["owner"]==owner.canonical).count() as u64;
-    let repeated=plan["loops"].as_array()?.iter().filter(|loop_|loop_.get("condition").is_some())
-        .map(|loop_|loop_["maximum"].as_u64().map(|maximum|maximum-1)).collect::<Option<Vec<_>>>()?.into_iter().sum::<u64>();
-    (guards+repeated<=200).then_some(plan)
+    collect_from_source(ir,owner,context,source,module)
 }
 
 pub(super) fn collect_native(ir:&IrProgram,owner:&IrItem,context:&super::scenario_decisions::FreshSourceContext<'_>,source:&serde_json::Value,module:&str)->Option<serde_json::Value> {
     let IrItemKind::Scenario{result:None,effects,hook:None,read:false,trusted:false,event_source:None,cohort:None,..}=&owner.kind else{return None;};
     let IrStmt::For{body,span,..}=effects.last()? else{return None;};
-    if !matches!(body.as_slice(),[IrStmt::Create{..}]){return None;}
+    if !matches!(body.as_slice(),[IrStmt::Create{..}])
+        &&!matches!(body.as_slice(),[IrStmt::If{then_branch,else_branch,..}]
+            if else_branch.is_empty()&&matches!(then_branch.as_slice(),[IrStmt::Create{..}])){return None;}
     let plan=collect_from_source(ir,owner,context,source,module)?;let loops=plan["loops"].as_array()?;
     (loops.len()==1&&loops[0]["node"]["start"]==span.start&&loops[0]["node"]["end"]==span.end&&loops[0]["sends"]==0).then_some(plan)
 }
@@ -211,7 +207,7 @@ fn collect_from_source(ir:&IrProgram,owner:&IrItem,context:&super::scenario_deci
                     "item":item,"filtered":query.where_pred.is_some(),"writes":writes,"sends":sends});
                 if !ancestors.is_empty(){descriptor["ancestors"]=serde_json::Value::Array(ancestors.iter().map(|id|control_fields(ir,*id)).collect::<Option<Vec<_>>>()?);descriptor["control"]=control_fields(ir,model.id)?;}
                 if let [IrStmt::If{cond,span:condition,then_branch,else_branch}]=body.as_slice(){
-                    if !else_branch.is_empty()||!matches!(then_branch.as_slice(),[IrStmt::Set{..}])||writes!=1||sends!=0{return None;}
+                    if !else_branch.is_empty()||!matches!(then_branch.as_slice(),[IrStmt::Set{..}|IrStmt::Create{..}])||writes!=1||sends!=0{return None;}
                     descriptor["condition"]=serde_json::json!({"node":{"start":cond.span.start,"end":cond.span.end},"statement":{"start":condition.start,"end":condition.end}});
                 }
                 out.push(descriptor);

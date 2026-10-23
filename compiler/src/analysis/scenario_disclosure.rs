@@ -14632,8 +14632,14 @@ impl<'a> Closure<'a> {
         matches!(&query.domain_type, ResolvedType::Array { element, ordered: true, .. }
             if self.source_require_plain_value(element, 0))
             && self.types.node_types.get(&query.domain) == Some(&query.domain_type)
-            && matches!(self.query_binding(query.domain), Some(Binding::Symbol(parameter))
+            && (matches!(self.query_binding(query.domain), Some(Binding::Symbol(parameter))
                 if matches!(self.resolve.symbols.get(parameter.0 as usize).map(|symbol| &symbol.kind), Some(SymbolKind::Param { .. })))
+                ||self.count_member(query.domain).is_some_and(|(base,name)|{
+                    let Some(ResolvedType::Record{symbol:model,stored:true})=self.types.node_types.get(&base)else{return false;};
+                    self.effects.models.get(model).is_some_and(|owner|owner.fields.iter().any(|field|
+                        self.resolve.symbols.get(field.field.0 as usize).is_some_and(|field|field.name==name&&matches!(field.kind,SymbolKind::Field{owner,..}if owner==*model))
+                            &&self.types.symbol_types.get(&field.field)==Some(&query.domain_type)))
+                }))
             && query.clauses.iter().all(|clause| matches!(clause.kind,
                 CheckedQueryClauseKind::As { .. } | CheckedQueryClauseKind::Where | CheckedQueryClauseKind::Select | CheckedQueryClauseKind::Order))
             && query.clauses.iter().filter(|clause| matches!(clause.kind, CheckedQueryClauseKind::As { .. })).count() == 1
@@ -15333,7 +15339,7 @@ impl<'a> Closure<'a> {
     ) -> Option<bool> {
         let data = self.effects.derives.get(id)?;
         if data.params.iter().any(|param| {
-            param.default.is_some()
+            param.default.is_some_and(|node|!self.source_require_null_default(param,node))
                 || self
                     .types
                     .symbol_types
@@ -15348,6 +15354,13 @@ impl<'a> Closure<'a> {
             return Some(false);
         }
         Some(true)
+    }
+
+    fn source_require_null_default(&self,param:&super::effects::ParamData,node:NodeKey)->bool {
+        self.nodes.get(&node).is_some_and(|syntax|syntax.kind==SyntaxKind::Literal&&self.word(syntax)==Some("null"))
+            &&self.types.node_types.get(&node)==Some(&ResolvedType::Null)
+            &&self.types.symbol_types.get(&param.param).is_some_and(|ty|matches!(ty,ResolvedType::Nullable(inner)
+                if self.source_require_input(inner)))
     }
 
     fn source_require_any_attrs(
@@ -16036,6 +16049,39 @@ impl<'a> Closure<'a> {
             && self.source_require_contained_query(scenario,call,query)
     }
 
+    /// A complete physical child census may correlate through its checked
+    /// ChildOf ancestors. The first lazy term excludes every foreign owner;
+    /// reached row fields remain inside the original CONTROL observer.
+    fn source_require_descendant_query(&self,scenario:&super::effects::ScenarioData,call:&CheckedDecisionCall,
+        query:&super::types::CheckedQuery,predicate:NodeKey,excluded:bool)->Option<()> {
+        if call.chain.is_empty()||query.projection.is_some(){return None;}
+        let Some(Binding::Symbol(model))=self.query_binding(query.domain)else{return None;};
+        let alias=query.clauses.iter().find(|clause|matches!(clause.kind,CheckedQueryClauseKind::As{..}))?;
+        let mut term=self.query_group(predicate)?;
+        while let Some((left,_))=self.query_binary(term,if excluded{"or"}else{"and"}){term=left;}
+        let (mut left,right)=self.query_binary(term,if excluded{"!="}else{"=="})?;
+        let target=self.source_require_query_receiver(scenario,call,right,call.chain.len(),0)?;
+        let mut steps=0;left=self.query_group(left)?;
+        while let Some((base,name))=self.count_member(left){if name!="parent"||steps>=4{return None;}steps+=1;left=base;}
+        if steps<2||!matches!(self.query_binding(left),Some(Binding::QueryAlias{node})if *node==alias.node)
+            ||self.types.node_types.get(&left)!=Some(&ResolvedType::Record{symbol:*model,stored:true}){return None;}
+        let mut owner=*model;
+        for _ in 0..steps{let ModelOwner::ChildOf(parent)=self.effects.models.get(&owner)?.owner else{return None;};owner=parent;}
+        (owner==target).then_some(())
+    }
+
+    fn source_require_descendant_all(&self,scenario:&super::effects::ScenarioData,call:&CheckedDecisionCall)->bool {
+        let Some(fact)=self.types.checked_collection_calls.get(&call.node)else{return false;};
+        let Some(query)=self.types.checked_queries.get(&fact.query)else{return false;};
+        let [alias]=query.clauses.as_slice()else{return false;};
+        let [Some(domain),Some(predicate)]=call.slots.as_slice()else{return false;};
+        let Some((domain,domain_ty))=call.arguments.get(*domain)else{return false;};
+        let Some((predicate,predicate_ty))=call.arguments.get(*predicate)else{return false;};
+        let array=ResolvedType::Array{element:Box::new(ResolvedType::Record{symbol:fact.model,stored:true}),ordered:true,nonempty:false};
+        self.source_require_any_attrs(fact,call,&"all".into(),&0,domain,predicate,query,alias,&array,domain_ty,predicate_ty)
+            &&self.source_require_descendant_query(scenario,call,query,*predicate,true).is_some()
+    }
+
     /// A leading Money SUM observes one complete original contained domain.
     /// The original checked predicate may correlate its row with admitted
     /// parameters; all reached fields still execute in the source observer.
@@ -16083,7 +16129,13 @@ impl<'a> Closure<'a> {
         helper_query: &mut bool,
         supported: &mut bool,
     ) -> Option<bool> {
-        if !call.defaults.is_empty() || call.slots.iter().any(Option::is_none) {
+        let null_defaults=if let CheckedDecisionCallTarget::DeriveFn(id)=&call.target {
+            self.effects.derives.get(id).is_some_and(|helper|helper.params.len()==call.slots.len()
+                &&helper.params.iter().zip(&call.slots).filter(|(_,slot)|slot.is_none()).count()==call.defaults.len()
+                &&helper.params.iter().zip(&call.slots).all(|(param,slot)|slot.is_some()||param.default.is_some_and(|node|
+                    self.source_require_null_default(param,node)&&call.defaults.contains(&(param.param,node)))))
+        }else{false};
+        if (!call.defaults.is_empty() || call.slots.iter().any(Option::is_none))&&!null_defaults {
             *supported = false;
             return Some(false);
         }
@@ -16107,7 +16159,7 @@ impl<'a> Closure<'a> {
         // Pure checked Values collections run over the admitted input, never
         // through State's stored-model collection reader.
         if let CheckedDecisionCallTarget::Builtin { id, .. } = &call.target {
-            if matches!(id.as_str(), "all" | "count" | "group" | "min" | "max")
+            if matches!(id.as_str(), "any" | "all" | "count" | "group" | "min" | "max")
                 && call.arguments.iter().all(|(_, ty)| self.source_require_plain_value(ty, 0))
                 && self.types.node_types.get(&call.node).is_some_and(|ty| self.source_require_plain_value(ty, 0))
                 && call.arguments.iter().all(|(node, _)| self.types.checked_queries.get(node)
@@ -16123,7 +16175,8 @@ impl<'a> Closure<'a> {
             }
             CheckedDecisionCallTarget::Builtin { id, overload: 0 } if id == "all" => {
                 if self.source_require_all_input_array(scenario, call).is_none()
-                    && !self.source_require_contained_collection(scenario, call, "all") {
+                    && !self.source_require_contained_collection(scenario, call, "all")
+                    && !self.source_require_descendant_all(scenario,call) {
                     *supported = false;
                     return Some(false);
                 }
@@ -16337,6 +16390,11 @@ impl<'a> Closure<'a> {
             })
         {
             let query = self.types.checked_queries.get(&key)?;
+            if site.calls.iter().any(|call|matches!(&call.target,CheckedDecisionCallTarget::Builtin{id,..}if id=="sum")
+                &&call.arguments.iter().any(|(argument,_)|self.query_group(*argument)==Some(key))
+                &&query.clauses.iter().find(|clause|clause.kind==CheckedQueryClauseKind::Where)
+                    .is_some_and(|clause|matches!(clause.expressions.as_slice(),[predicate]if self.source_require_descendant_query(scenario,call,query,*predicate,false).is_some())))
+            {return Some(true);}
             let Some((receiver, child_name)) = self.count_member(query.domain) else { *supported = false; return Some(false); };
             let Some(ResolvedType::Record { symbol: parent, stored: true }) = self.types.node_types.get(&receiver) else { *supported = false; return Some(false); };
             let ResolvedType::Array { element, ordered: true, nonempty: false } = &query.domain_type else { *supported = false; return Some(false); };
@@ -16435,7 +16493,7 @@ impl<'a> Closure<'a> {
             ||!outer.else_effects.is_empty()||!outer.match_arms.is_empty()
             ||condition.verb!=EffectVerb::If||condition.cond!=Some(site.node)||condition.node!=site.statement
             ||!condition.else_effects.is_empty()||!condition.match_arms.is_empty()
-            ||!matches!(condition.then_effects.as_slice(),[effect]if effect.verb==EffectVerb::Set)
+            ||!matches!(condition.then_effects.as_slice(),[effect]if matches!(effect.verb,EffectVerb::Set|EffectVerb::Create))
         {return None;}
         Some((outer,condition))
     }

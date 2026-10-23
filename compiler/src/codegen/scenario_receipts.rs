@@ -16241,6 +16241,9 @@ fn source_owned_void_create(context: &super::scenario_decisions::FreshSourceCont
     let mut top=Vec::new();create_sites(effects,0,&mut top)?;
     if source_owned_sibling_loop(context,owner).is_some() {
         let IrStmt::For{body,..}=effects.last()? else{return None;};
+        let body=if let [IrStmt::If{then_branch,else_branch,..}]=body.as_slice(){
+            if !else_branch.is_empty(){return None;}then_branch
+        }else{body};
         let [IrStmt::Create{span,binding:Some(binding),when:None,..}]=body.as_slice() else{return None;};
         let mut census=top.clone();census.push((*span,binding));
         if census.len()!=creates.len() || !census.iter().zip(creates).all(|((span,binding),source)|

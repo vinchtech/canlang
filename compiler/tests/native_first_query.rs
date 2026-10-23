@@ -2990,7 +2990,7 @@ fn original_shift_descendant_control_keeps_its_exact_selected_loop_and_public_ro
  assert!(code.contains("nativeScenarioSourceLoopItem(c"));assert!(code.contains("\\\"ancestors\\\""));assert!(code.contains("\\\"loop\\\""));
  assert!(serialize_decision_sources(&program,&ir,owner,&db,Some(&catalog)).is_some());
  let unprepared=js::emit_program_with_native_source_receipts(&ir,true,&db);assert!(unprepared.diagnostics.iter().any(|diagnostic|diagnostic.code=="E6008"));
- let oversized=source.replace("limit=100\n     if commitment.conflict","limit=201\n     if commitment.conflict");
+ let oversized=source.replace("limit=100\n     if commitment.conflict","limit=1001\n     if commitment.conflict");
  assert_ne!(source,oversized);let (large_db,large_program,_,large_catalog)=fixture_source("shift-recover-guard-overflow.can",&oversized);
  let (_,large_diagnostics)=prepared_artifact(&large_program,&large_db,&large_catalog);
  assert!(large_diagnostics.iter().any(|diagnostic|diagnostic.code=="E6008"),"{large_diagnostics:?}");

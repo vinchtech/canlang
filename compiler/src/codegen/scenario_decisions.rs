@@ -940,7 +940,7 @@ impl Consumer<'_> {
         match &e.expr {
             IrExpr::Call { target, args } | IrExpr::BoundCall { target, args, .. } => {
                 self.visit_call_args(args, e, chain, stack, calls, matched, depth)?;
-                let index = self.find_consumed_call(e, chain, calls, matched)?;
+                let index = match self.find_consumed_call(e,chain,calls,matched){Some(index)=>index,None=>{eprintln!("TEMP call span={:?} chain={} matched={} first={:?}",e.span,chain.len(),matched.len(),calls.iter().take(3).map(|c|c.node).collect::<Vec<_>>());return None;}};
                 let p = &calls[index];
                 self.count += 1;
                 if self.count > 200 || !self.origin(&p.source, p.node, p.module) {
@@ -3663,7 +3663,7 @@ fn join_require_statements<'o>(
             (effects.get(*index)?,expected_effects.get(*index)?)
         }
         ([CheckedDecisionPosition::Body(index),CheckedDecisionPosition::Loop(child)], CheckedDecisionStage::BodyCondition) => {
-            semantic.statements(effects.get(..*index)?,expected_effects.get(..*index)?,0)?;
+            for (a,b) in effects.get(..*index)?.iter().zip(expected_effects.get(..*index)?){if semantic.statement(a,b,0).is_none(){eprintln!("TEMP prefix failed {:?}",a);return None;}}
             let (IrStmt::For{body:a,span:at,..},IrStmt::For{body:b,span:bt,..})=(effects.get(*index)?,expected_effects.get(*index)?)else{return None;};
             if at!=bt||*child!=0||a.len()!=1||b.len()!=1{return None;}
             (a.get(*child)?,b.get(*child)?)
@@ -3675,6 +3675,7 @@ fn join_require_statements<'o>(
         (IrStmt::If{cond,span,..},IrStmt::If{cond:other,span:at,..},CheckedDecisionStage::BodyCondition)=>(cond,span,other,at),
         _=>return None,
     };
+    eprintln!("TEMP joined identity {:?} {:?} stmt={:?} span={:?} cond={:?} span={:?} origin={}",site.owner,owner.id,site.statement,span,site.node,cond.span,consumer.origin(&site.source,site.node,owner.module));
     if site.owner != owner.id
         || *span != *expected_span
         || !consumer.same(site.statement, *span)
@@ -3684,7 +3685,7 @@ fn join_require_statements<'o>(
     {
         return None;
     }
-    semantic.expression(cond, expected_cond, 0)?;
+    if semantic.expression(cond,expected_cond,0).is_none(){eprintln!("TEMP condition semantic failed {:?}",cond.span);return None;}
     consumer.steps = 0;
     let mut matched = HashSet::new();
     consumer.expression(cond, &[], &mut HashSet::new(), &site.calls, &mut matched, 0)?;
@@ -3922,16 +3923,7 @@ pub(super) fn serialize_scenario_requires(
                 sources.same_scenario(ir, owner)?;
                 staged_owner_sealed=true;
             }
-            let cond = join_require_statements(
-                &mut semantic,
-                &mut consumer,
-                owner,
-                site,
-                guards,
-                effects,
-                expected_guards,
-                expected_effects,
-            )?;
+            let cond = match join_require_statements(&mut semantic,&mut consumer,owner,site,guards,effects,expected_guards,expected_effects){Some(cond)=>cond,None=>{eprintln!("TEMP join {} calls={} consumed={} steps={}",owner.canonical,site.calls.len(),consumer.count,consumer.steps);return None;}};
             let parameters = serialize_require_params(ir, original, owner, params, facts, sources)?;
             serialize_require_observer(
                 sources,

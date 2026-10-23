@@ -3639,3 +3639,42 @@ it('recovers the original Shift commitment through its exact descendant Swap loo
   }
  }finally{await rm(directory,{recursive:true,force:true});}
 });
+
+it('revises original pooled capacity through staged source guards and exact sibling conflicts', {timeout:300000},async()=>{
+ const directory=await mkdtemp(join(tmpdir(),'can-rent-revise-'));
+ try{
+  const source=join(root,'compiler/tests/fixtures/rent-revise-capacity-original.can'),text=await readFile(source,'utf8'),authored=await readFile(join(root,'draft/apps/CanRent/CanRent.can'),'utf8');
+  const start=authored.indexOf('  scenario revise_capacity('),end=authored.indexOf('  # Allocate a named desk',start);assert.ok(text.includes(authored.slice(start,end)));
+  const{stdout}=await promisify(execFile)(compiler,['compile','--format=json','--native-scenario-receipts','--catalog',catalog,source],{cwd:root,timeout:60000,maxBuffer:32*1024*1024});
+  const artifact=JSON.parse(stdout)as CompileArtifact,asm=await assembleModules({artifact,sourcePath:source},{workDir:directory,stdlibUrl:new URL('./stdlib.js',import.meta.url).href,uiUrl:import.meta.resolve('@canlang/ui')});
+  for(const mode of(process.env['CAN_RENT_REVISE_CASE']??'conflict,free,intervals,movement,empty,hidden,stale,role-race,insert-race,overflow,physical-cap').split(',')){
+   const{now,identities,identity,user:actor,membership}=await member('rent-revise-'+mode,['rent_reservations.reservation_manager']);
+   const{store}=createTestMemoryStorage(),parent={model:asModel('rent_reservations.Resource'),id:asId('resource')};
+   const date=(offset:number)=>new Date(now+offset).toISOString(),interval=(from:number,until:number)=>({from:date(from),until:date(until)});
+   const insert=(model:string,id:string,data:Record<string,unknown>,parent:StoredRow['parent']=null)=>({kind:'insert'as const,model:asModel(model),row:{...makeRow({id:asId(id),data}),parent}});
+   const booking=(id:string,owner=parent,extra:Record<string,unknown>={})=>insert('rent_reservations.Booking',id,{status:'confirmed',expires:date(10000),checked_in:null,checked_out:null,arrival_buffer:'0',departure_buffer:'0',reserved_from:date(0),reserved_until:date(10000),quantity:mode==='large'?'2':'1',intervals:[],...extra},owner);
+   const count=mode==='empty'?0:mode==='large'?1000:mode==='overflow'?1001:mode==='physical-cap'?2200:2;
+   const day=new Date(now).toISOString().slice(0,10);
+   await store.commit(makeBatch(await store.readRevision(),{writes:[
+    insert('rent_catalog.Location','location',{active:true,timezone:'UTC'}),insert('rent_catalog.DateHours','hours',{day,opens:'00:00',closes:'23:59',close_after:'0',closed:false,fold:'earlier'},{model:asModel('rent_catalog.Location'),id:asId('location')}),
+    insert('employee.Employee','operator',{user:{id:actor.user_id},active:mode!=='hidden',operator_wide:false,home:{id:'location'},locations:[]}),
+    insert('rent_reservations.Resource','resource',{location:{id:'location'},active:true,capacity:'20',pooled:true,timezone:'UTC'}),
+    insert('rent_reservations.Resource','foreign',{location:{id:'location'},active:true,capacity:'20',pooled:true,timezone:'UTC'}),
+    insert('rent_reservations.Window','window',{from:date(-1000),until:date(20000),closed:false},parent),
+    ...Array.from({length:count},(_,index)=>booking('booking-'+String(index).padStart(4,'0'),mode==='physical-cap'?{model:parent.model,id:asId('foreign')}:parent,mode==='intervals'?{reserved_from:date(index*6000),reserved_until:date(index*6000+2000),intervals:[interval(index*6000,index*6000+2000)]}:{})),
+    ...(mode==='movement'?[booking('moving',parent,{status:'cancelled',quantity:'2'}),insert('rent_reservations.Movement','movement',{state:'committing',expires:date(10000),intervals:[interval(0,10000)]},{model:asModel('rent_reservations.Booking'),id:asId('moving')})]:[]),
+    booking('foreign-booking',{model:parent.model,id:asId('foreign')})
+   ]}));
+   const query=store.query.bind(store),commit=store.commit.bind(store);let raced=false;
+   store.query=async input=>{const rows=await query(input);if(mode==='role-race'&&!raced&&input.model===asModel('rent_reservations.Booking')){raced=true;await identities.setMembershipRoles(membership.membership_id,[]);}return rows;};
+   store.commit=async batch=>{if(mode==='insert-race'&&!raced&&batch.writes.some(write=>write.model===asModel('rent_reservations.Conflict'))){raced=true;await commit(makeBatch(await store.readRevision(),{writes:[booking('raced')]}));}return commit(batch);};
+   const invoker=buildInvoker(artifact,asm,store,{memberships:identities,now:()=>now}),request={operation:'rent_reservations.revise_capacity',operation_id:operationId(now),inputs:{resource:{id:'resource',version:mode==='stale'?'2':'1'},capacity:mode==='free'?'10':mode==='movement'?'2':'1',reason:'Actual capacity revision'}};
+   const result=await invoker.invokeMutation(request,identity),success=!['hidden','stale','role-race','overflow','physical-cap'].includes(mode);assert.equal('result'in result,success,mode+': '+JSON.stringify(result));
+   const revisions=await query({model:asModel('rent_reservations.CapacityRevision'),authority:'owner'}),policies=await query({model:asModel('rent_reservations.ResourcePolicy'),authority:'owner'}),conflicts=await query({model:asModel('rent_reservations.Conflict'),authority:'owner'});
+   assert.equal(revisions.length,success?1:0,mode);assert.equal(policies.length,success?1:0,mode);assert.equal((await store.load(parent.model,parent.id))!.data.capacity,success?request.inputs.capacity:'20',mode);
+   assert.equal(conflicts.length,success&&!['free','empty','intervals'].includes(mode)?count+(mode==='insert-race'?1:0):0,mode);assert.ok(conflicts.every(row=>row.parent?.id==='resource'&&(row.data.booking as {id:string}).id!=='foreign-booking'));
+   if(success){assert.equal((policies[0]!.data.value as {capacity:string}).capacity,request.inputs.capacity);const replay=await invoker.invokeMutation(request,identity);assert.ok('result'in replay&&replay.result.status==='replayed',mode+': '+JSON.stringify(replay));assert.deepEqual(await query({model:asModel('rent_reservations.Conflict'),authority:'owner'}),conflicts);}
+   if(mode.endsWith('-race'))assert.ok(raced,mode);
+  }
+ }finally{await rm(directory,{recursive:true,force:true});}
+});
