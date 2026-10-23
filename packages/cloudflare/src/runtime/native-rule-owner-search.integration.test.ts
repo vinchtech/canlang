@@ -4003,3 +4003,42 @@ it('refreshes the complete original Affiliate settlement through its parent loca
   }
  }finally{await rm(directory,{recursive:true,force:true});}
 });
+
+it('cancels only genuine selected children through a bounded Work-only loop', {timeout:180000},async()=>{
+ const directory=await mkdtemp(join(tmpdir(),'can-source-loop-cancel-'));
+ try{
+  const {artifact,asm}=await installed('native-source-require-cancel.can',directory);
+  for(const mode of ['allowed','hidden','overflow','stale','identity-race','insert-race']){
+   const {now,identities,identity,membership}=await member('source-loop-cancel-'+mode),store=createMemoryStorage();
+   const rootModel=model('SourceGuardCancel','Root'),childModel=model('SourceGuardCancel','Child');
+   const rootRow={...makeRow({id:asId('root'),data:{capacity:'2',checked:false}}),parent:null};
+   const child=(id:string,parent:string,active=true)=>({...makeRow({id:asId(id),data:{active}}),parent:{model:rootModel,id:asId(parent)}});
+   const children=[child('selected','root'),child('inactive','root',false),child('foreign','other'),
+    ...(mode==='overflow'?Array.from({length:100},(_,i)=>child('extra-'+i,'root')):[])];
+   await store.commit(makeBatch(await store.readRevision(),{writes:[{kind:'insert',model:rootModel,row:rootRow},
+    {kind:'insert',model:rootModel,row:{...rootRow,id:asId('other')}},...children.map(row=>({kind:'insert'as const,model:childModel,row}))]}));
+   const scope={app:'SourceGuardCancel',owner:membership.team_id,ownerPackage:'SourceGuardCancel'},foreign={...scope,owner:'foreign-owner'};
+   const stageContext={actor:'seed',now,operation:'SourceGuardCancel.seed',load:store.load.bind(store),query:store.query.bind(store)};
+   const stages=await Promise.all([...children.map(row=>({scope,key:row.id})),{scope:foreign,key:'selected'}].map(({scope,key},i)=>
+    workSchedulePutCommand.stage({scope,key,at:now+10000,event:'SourceGuardCancel.Due',payload:{message:'Retained work'},occurrenceId:'occurrence-'+i},stageContext)));
+   await store.commit(makeBatch(await store.readRevision(),{writes:stages.flatMap(stage=>stage.writes??[]),schedules:stages.flatMap(stage=>stage.schedules??[])}));
+   const query=store.query.bind(store),commit=store.commit.bind(store);let raced=false;
+   store.query=async spec=>{const rows=await query(spec);if(spec.model===childModel&&!raced&&['identity-race','insert-race'].includes(mode)){
+    raced=true;if(mode==='identity-race')await identities.removeMembership(membership.membership_id);
+    else await commit(makeBatch(await store.readRevision(),{writes:[{kind:'insert',model:childModel,row:child('racing','root')}]}));
+   }return rows;};
+   const before=await query({model:asModel('work.schedule'),authority:'owner'}),invoker=buildInvoker(artifact,asm,store,{memberships:identities,now:()=>now});
+   const request={operation:'SourceGuardCancel.cancel_children',operation_id:operationId(now),inputs:{root:{id:'root',version:mode==='stale'?'2':'1'}}};
+   const result=await invoker.invokeMutation(request,identity),allowed=['allowed','hidden'].includes(mode);
+   assert.equal('result'in result&&result.result.status==='committed',allowed,mode+': '+JSON.stringify(result));
+   const after=await query({model:asModel('work.schedule'),authority:'owner'});
+   assert.equal(after.length,before.length);
+   for(const row of after){const selected=row.data['scopeOwner']===scope.owner&&row.data['key']==='selected';
+    assert.equal(row.data['state'],allowed&&selected?'cancelled':'pending',mode+': '+JSON.stringify(row.data));}
+   assert.deepEqual(await store.load(rootModel,rootRow.id),rootRow,'Work-only loop never mutates the admitted row');
+   if(mode.endsWith('-race'))assert.ok(raced);
+   if(!allowed)assert.deepEqual(after,before,'refusal is atomic');
+   if(allowed){const replay=await invoker.invokeMutation(request,identity);assert.ok('result'in replay,JSON.stringify(replay));assert.deepEqual(await query({model:asModel('work.schedule'),authority:'owner'}),after);}
+  }
+ }finally{await rm(directory,{recursive:true,force:true});}
+});

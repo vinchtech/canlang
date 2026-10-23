@@ -1644,7 +1644,7 @@ fn source_event_payload(ir:&IrProgram,owner:&IrItem,event:&str,payload:&TypedExp
     }
 
 fn source_only_cancels(ir:&IrProgram,owner:&IrItem,context:&super::scenario_decisions::FreshSourceContext<'_>,
-    requires:&HashMap<Span,serde_json::Value>,module:&str)->Option<HashMap<Span,serde_json::Value>>{
+    requires:&HashMap<Span,serde_json::Value>,module:&str,loops:Option<&serde_json::Value>)->Option<HashMap<Span,serde_json::Value>>{
     let source=requires.values().find(|source|source["owner"]==owner.canonical)?["source"].clone();
     let IrItemKind::Scenario{params,effects,hook:None,read:false,trusted:false,..}=&owner.kind else{return None;};
     context.same_scenario(ir, owner)?;
@@ -1671,7 +1671,7 @@ fn source_only_cancels(ir:&IrProgram,owner:&IrItem,context:&super::scenario_deci
         Some((identity(id,roots)?,Some(format!("{prefix}{{id}}{suffix}"))))
     }
     fn walk(ir:&IrProgram,owner:&IrItem,body:&[IrStmt],roots:&mut BTreeMap<String,SymbolId>,source:&serde_json::Value,module:&str,
-        output:&mut HashMap<Span,serde_json::Value>){
+        output:&mut HashMap<Span,serde_json::Value>,loops:Option<&serde_json::Value>,active:Option<&serde_json::Value>){
         for statement in body{match statement{
             IrStmt::Let{name,..}=>{roots.remove(name);},
             IrStmt::Cancel{owner_package,key,span}=>{
@@ -1680,15 +1680,23 @@ fn source_only_cancels(ir:&IrProgram,owner:&IrItem,context:&super::scenario_deci
                 let mut metadata=serde_json::json!({"source":{"module":module,"path":source["path"],"sha256":source["sha256"]},
                     "owner":owner.canonical,"node":{"start":span.start,"end":span.end},"parameter":parameter,"model":ir.items[symbol.0 as usize].canonical,
                     "ownerPackage":owner_package});
+                if let Some(loop_)=active{metadata["loop"]=serde_json::json!({"id":loop_["id"],"item":loop_["item"],"model":loop_["model"]});}
                 if let Some(template)=template{metadata["key"]=serde_json::json!({"template":template});}
                 output.insert(*span,metadata);
             },
-            IrStmt::If{then_branch,else_branch,..}=>{walk(ir,owner,then_branch,&mut roots.clone(),source,module,output);walk(ir,owner,else_branch,&mut roots.clone(),source,module,output);},
-            IrStmt::Match{arms,..}=>for arm in arms{walk(ir,owner,&arm.body,&mut roots.clone(),source,module,output);},
+            IrStmt::If{then_branch,else_branch,..}=>{walk(ir,owner,then_branch,&mut roots.clone(),source,module,output,loops,active);walk(ir,owner,else_branch,&mut roots.clone(),source,module,output,loops,active);},
+            IrStmt::Match{arms,..}=>for arm in arms{walk(ir,owner,&arm.body,&mut roots.clone(),source,module,output,loops,active);},
+            IrStmt::For{span,item,body,..}=>{
+                let Some(loop_)=loops.and_then(|plan|plan["loops"].as_array()?.iter().find(|entry|
+                    entry["node"]["start"]==span.start&&entry["node"]["end"]==span.end&&entry["item"]==*item))else{continue;};
+                let Some(model)=ir.items.iter().find(|model|model.canonical==loop_["model"].as_str().unwrap_or(""))else{continue;};
+                let mut roots=roots.clone();roots.insert(item.clone(),model.id);
+                walk(ir,owner,body,&mut roots,source,module,output,loops,Some(loop_));
+            },
             _=>{},
         }}
     }
-    let mut output=HashMap::new();walk(ir,owner,effects,&mut roots,&source,module,&mut output);Some(output)
+    let mut output=HashMap::new();walk(ir,owner,effects,&mut roots,&source,module,&mut output,loops,None);Some(output)
 }
 
 fn source_only_schedules(ir:&IrProgram,owner:&IrItem,context:&super::scenario_decisions::FreshSourceContext<'_>,
@@ -1892,9 +1900,14 @@ fn source_require_only_body_supported(ir: &IrProgram, owner: &IrItem, sources:&H
         values:&mut BTreeSet<String>,records:&mut BTreeMap<String,ResolvedType>,consumed:&HashSet<Span>,data_sends:&HashMap<Span,serde_json::Value>,let_data:&HashMap<Span,serde_json::Value>,cancels:&HashMap<Span,serde_json::Value>,schedules:&HashMap<Span,serde_json::Value>,data_emits:&HashMap<Span,serde_json::Value>,loops:&HashMap<String,serde_json::Value>,context:Option<&super::scenario_decisions::FreshSourceContext<'_>>) -> bool {
         if depth > 64 { return false; }
         body.iter().all(|statement| match statement {
-            IrStmt::For{span,body,..}=>loops.get(&owner.canonical).and_then(|source|source["loops"].as_array()).is_some_and(|entries|
-                entries.iter().any(|entry|entry["node"]["start"]==span.start&&entry["node"]["end"]==span.end))
-                &&statements(ir,owner,body,depth+1,&mut values.clone(),&mut records.clone(),consumed,data_sends,let_data,cancels,schedules,data_emits,loops,context),
+            IrStmt::For{span,item,body,..}=>loops.get(&owner.canonical).and_then(|source|source["loops"].as_array()).and_then(|entries|
+                entries.iter().find(|entry|entry["node"]["start"]==span.start&&entry["node"]["end"]==span.end))
+                .is_some_and(|entry|{
+                    let Some(model)=ir.items.iter().find(|model|Some(model.canonical.as_str())==entry["model"].as_str())else{return false;};
+                    let mut records=records.clone();records.insert(item.clone(),ResolvedType::Record{symbol:model.id,stored:true});
+                    let mut values=values.clone();values.remove(item);
+                    statements(ir,owner,body,depth+1,&mut values,&mut records,consumed,data_sends,let_data,cancels,schedules,data_emits,loops,context)
+                }),
             IrStmt::Let { name,value,span } => {
                 let pure=send_value(ir,value,values,0)||let_data.contains_key(span);
                 values.remove(name);
@@ -3260,7 +3273,7 @@ fn emit_program_with_sources(
                 emitter.source_data_sends.extend(sends);
             }
             if let Some(emits)=source_only_data_emits(ir,owner,context,&emitter.source_requires,&module_path(&entry_name)){emitter.source_data_emits.extend(emits);}
-            if let Some(cancels)=source_only_cancels(ir,owner,context,&emitter.source_requires,&module_path(&entry_name)) {
+            if let Some(cancels)=source_only_cancels(ir,owner,context,&emitter.source_requires,&module_path(&entry_name),emitter.source_body_loops.get(&owner.canonical)) {
                 emitter.source_cancels.extend(cancels);
             }
             if let Some(schedules)=source_only_schedules(ir,owner,context,&emitter.source_requires,&module_path(&entry_name)){emitter.source_schedules.extend(schedules);}

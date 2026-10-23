@@ -3723,6 +3723,7 @@ interface SourceCancelSource {
   readonly source:import('@canlang/contracts').ScenarioResultDisclosurePlan['source'];readonly owner:string;
   readonly node:{readonly start:number;readonly end:number};readonly parameter:string;readonly model:string;readonly ownerPackage:string;
   readonly key?:{readonly template:string};
+  readonly loop?:{readonly id:string;readonly item:string;readonly model:string};
 }
 const nativeSourceCancels=new WeakMap<GeneratedOperationDef,readonly SourceCancelSource[]>();
 interface SourceScheduleSource extends SourceCancelSource{
@@ -5783,14 +5784,18 @@ async function bindNativeSourceCancels(asm:AssembledModules,artifact:CompileArti
     const sites=captureDispatchPreclaimData(nativeCallArray(entry.value,200)) as unknown as readonly SourceCancelSource[];
     const seen=new Set<string>();
     for(const value of sites){
-      const site=localPolicyObject(value,['source','owner','node','parameter','model','ownerPackage',...(Object.hasOwn(value as object,'key')?['key']:[])]);
+      const site=localPolicyObject(value,['source','owner','node','parameter','model','ownerPackage',...(Object.hasOwn(value as object,'key')?['key']:[]),...(Object.hasOwn(value as object,'loop')?['loop']:[])]);
       const node=localPolicyObject(site.node,['start','end']),key=`${node.start}:${node.end}`;
       const parameter=def.descriptor.inputs.find(input=>input.name===site.parameter);
+      const marker=site.loop===undefined?undefined:localPolicyObject(site.loop,['id','item','model']);
+      const loop=marker===undefined?undefined:nativeSourceBodyLoops.get(def)?.plan.loops.find(loop=>loop.id===marker.id&&loop.item===marker.item&&loop.model===marker.model);
+      if(marker!==undefined&&(loop===undefined||site.parameter!==loop.item||site.model!==loop.model
+          ||Number(node.start)<loop.node.start||Number(node.end)>loop.node.end))throw new AssemblyCorrespondenceError('Source CANCEL lost its original contained loop occurrence.');
       sourceScheduleKey(site.key,'identity');
       if(seen.has(key)||site.owner!==def.name||stableStringify(site.source)!==stableStringify(source)||
           site.ownerPackage!==def.name.slice(0,def.name.lastIndexOf('.'))||!Number.isSafeInteger(node.start)||!Number.isSafeInteger(node.end)||
-          Number(node.start)<0||Number(node.end)<=Number(node.start)||parameter?.kind!=='ref'||parameter.model!==site.model||
-          parameter.nullable===true||Object.hasOwn(def.inputArrays,parameter.name)||!loaded.models.some(model=>model.name===site.model)){
+          Number(node.start)<0||Number(node.end)<=Number(node.start)||marker===undefined&&(parameter?.kind!=='ref'||parameter.model!==site.model||
+          parameter.nullable===true||Object.hasOwn(def.inputArrays,parameter.name))||!loaded.models.some(model=>model.name===site.model)){
         throw new AssemblyCorrespondenceError('Source CANCEL differs from its exact original scope, root and occurrence.');
       }
       seen.add(key);
@@ -6887,9 +6892,9 @@ async function loadCanonicalDescriptorsInternal(
     bindNativeOwnerMembership(def, { source: ownerSites[0]!.source, app: await originalAppForOperation(asm, artifact, def), sites: ownerSites });
   }
   // Selected-row execution dependencies bind against the checked first-query mark.
+  await bindNativeSourceBodyLoops(asm,artifact,canonical,invocationSourceReads!==undefined);
   await bindNativeSourceCancels(asm,artifact,canonical);
   await bindNativeSourceSchedules(asm,artifact,canonical);
-  await bindNativeSourceBodyLoops(asm,artifact,canonical,invocationSourceReads!==undefined);
   await bindNativeSourceSendData(asm,artifact,canonical,invocationSourceReads);
   await bindNativeSourceLetData(asm,artifact,canonical,invocationSourceReads);
   await bindNativeSourceEmitData(asm,artifact,canonical,invocationSourceReads);
@@ -12975,17 +12980,21 @@ async function runScenarioExecution(
           if(assertExecution===undefined||nativeScenarioExecutions.get(actual)?.session!==ownerSession||activeSourceCancellation!==null)return refuseRecordBinding('Source CANCEL lacks its actual live quiescent owner.');
           assertExecution(actual,receiptStore);
           const source=sources.find(source=>stableStringify(source)===stableStringify(captureDispatchPreclaimData(claimed)));
-          if(source===undefined||root!==parameters[source.parameter]||!isUnknownRecord(root))return refuseRecordBinding('Source CANCEL changed its genuine original parameter graph.');
-          const binding=recordBindings.get(root),refs=actual.recordRefs.filter(ref=>ref.param===source.parameter),ref=refs[0],key=`${source.node.start}:${source.node.end}`;
-          if(consumed.has(key)||refs.length!==1||ref===undefined||ref.model!==source.model||ref.expectedVersion===null||
-              ref.expectedVersion!==ref.row.version||binding?.model!==source.model||binding.id!==ref.id||binding.version!==ref.row.version){
+          if(source===undefined||!isUnknownRecord(root))return refuseRecordBinding('Source CANCEL changed its genuine original parameter graph.');
+          const binding=recordBindings.get(root),item=source.loop===undefined?undefined:activeSourceLoopItem;
+          const refs=actual.recordRefs.filter(ref=>ref.param===source.parameter),ref=refs[0];
+          const original=source.loop===undefined?ref?.row:item?.row;
+          const key=`${source.node.start}:${source.node.end}:${source.loop===undefined?'root':original?.id}`;
+          if(consumed.has(key)||original===undefined||binding?.model!==source.model||binding.id!==original.id||binding.version!==original.version
+              ||(source.loop===undefined?root!==parameters[source.parameter]||refs.length!==1||ref===undefined||ref.model!==source.model||ref.expectedVersion===null||ref.expectedVersion!==original.version
+                :item===null||item===undefined||item.id!==source.loop.id||item.item!==root)){
             return refuseRecordBinding('Source CANCEL lost its exact versioned originally admitted model root.');
           }
-          const current=await readOwnerRow(ref.model as ModelName,ref.id as RecordId);
+          const current=await readOwnerRow(source.model as ModelName,original.id as RecordId);
           assertExecution(actual,receiptStore);
-          if(current===null||current.archivedAt!==null||current.created!==ref.row.created||current.createdBy!==ref.row.createdBy||
-              current.version<ref.row.version||stableStringify(current.parent??null)!==stableStringify(ref.row.parent??null))return refuseRecordBinding('Source CANCEL root lifetime changed.');
-          const cancellationKey=sourceScheduleKey(source.key,ref.id);
+          if(current===null||current.archivedAt!==null||current.created!==original.created||current.createdBy!==original.createdBy||
+              current.version<original.version||stableStringify(current.parent??null)!==stableStringify(original.parent??null))return refuseRecordBinding('Source CANCEL root lifetime changed.');
+          const cancellationKey=sourceScheduleKey(source.key,original.id);
           consumed.add(key);activeSourceCancellation=Object.freeze({key:cancellationKey,ownerPackage:source.ownerPackage});
           try{await ctx.cancelDeferred!(cancellationKey,source.ownerPackage);assertExecution(actual,receiptStore);}
           finally{activeSourceCancellation=null;}

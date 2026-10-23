@@ -2051,6 +2051,7 @@ export interface ScenarioSourceBodyLoop {
   readonly domain:{readonly start:number;readonly end:number};readonly maximum:number;
   readonly parameter:string;readonly parentModel:ModelName;readonly model:ModelName;
   readonly item:string;readonly filtered:boolean;readonly writes:number;readonly sends:number;
+  readonly work?:number;
   readonly parentDepth?:number;
   readonly control?:{readonly model:ModelName;readonly fields:readonly {readonly name:string;readonly type:string}[]};
   readonly ancestors?:readonly {readonly model:ModelName;readonly fields:readonly {readonly name:string;readonly type:string}[]}[];
@@ -2075,7 +2076,7 @@ export function bindScenarioSourceLoopProducer(def:GeneratedOperationDef,value:S
   const loops=list(raw['loops']),ids=new Set<string>();let maximum=0,sends=0;
   if(loops.length===0||loops.length>MAX_ITEMS)return invalid('Source loop needs a finite complete original census.');
   for(const value of loops){
-    const loop=object(value,['id','node','domain','maximum','parameter','parentModel','model','item','filtered','writes','sends',...(Object.hasOwn(value as object,'parentDepth')?['parentDepth']:[]),...(Object.hasOwn(value as object,'ancestors')?['ancestors','control']:[]),...(Object.hasOwn(value as object,'condition')?['condition']:[])]);
+    const loop=object(value,['id','node','domain','maximum','parameter','parentModel','model','item','filtered','writes','sends',...(Object.hasOwn(value as object,'work')?['work']:[]),...(Object.hasOwn(value as object,'parentDepth')?['parentDepth']:[]),...(Object.hasOwn(value as object,'ancestors')?['ancestors','control']:[]),...(Object.hasOwn(value as object,'condition')?['condition']:[])]);
     const id=text(loop['id']),parameter=text(loop['parameter']),parent=text(loop['parentModel']) as ModelName,model=text(loop['model']) as ModelName;
     const input=bound.inputs.find(input=>input.name===parameter);
     const node=object(loop['node'],['start','end']),domain=object(loop['domain'],['start','end']);
@@ -2091,7 +2092,8 @@ export function bindScenarioSourceLoopProducer(def:GeneratedOperationDef,value:S
         ||Number(node['start'])<0||Number(node['end'])<=Number(node['start'])||Number(domain['start'])<Number(node['start'])
         ||Number(domain['end'])>Number(node['end'])||Number(domain['end'])<=Number(domain['start'])
         ||!Number.isSafeInteger(loop['maximum'])||Number(loop['maximum'])<1||Number(loop['maximum'])>1000
-        ||!Number.isSafeInteger(loop['writes'])||Number(loop['writes'])<1||Number(loop['writes'])>4
+        ||Object.hasOwn(loop,'work')&&(!Number.isSafeInteger(loop['work'])||Number(loop['work'])<1||Number(loop['work'])>4)
+        ||!Number.isSafeInteger(loop['writes'])||Number(loop['writes'])<0||Number(loop['writes'])>4||loop['writes']===0&&!Object.hasOwn(loop,'work')
         ||!Number.isSafeInteger(loop['sends'])||Number(loop['sends'])<0||Number(loop['sends'])>2||Number(loop['sends'])>0&&!frameworkProducers.has(def))return invalid('Source loop lost its exact contained input and bounded body.');
     if(Object.hasOwn(loop,'ancestors')){
       const ancestors=list(loop['ancestors']);if(ancestors.length<2||ancestors.length>4)return invalid('Descendant loop needs its exact finite parent path.');
@@ -2130,8 +2132,10 @@ export async function executeScenarioSourceLoop(call:AdmittedCall,store:StorageP
   const state=capture(call,store),owner=ownerSessions.get(call);
   try{
     object(input,['id','predicate',...(Object.hasOwn(input,'parent')?['parent']:[])]);const loop=sourceBodyLoopProducers.get(call.def as GeneratedOperationDef)?.loops.find(loop=>loop.id===input.id);
-    if(owner===undefined||owner.session===null||loop===undefined||owner.busy||state.pending!==0||owner.executingCall!==call
-        ||sourceBodyLoopItems.has(owner)||loop.filtered!==(typeof input.predicate==='function'))return invalid('Source loop lacks its actual quiescent original selection.');
+    if(owner===undefined||owner.session===null||owner.executingCall!==call)return invalid('Source loop lacks its actual owner transaction.');
+    if(loop===undefined)return invalid('Source loop lacks its installed original selection.');
+    if(owner.busy||state.pending!==0||sourceBodyLoopItems.has(owner))return invalid('Source loop selection crossed an active owner stage.');
+    if(loop.filtered!==(typeof input.predicate==='function'))return invalid('Source loop lost its original filter.');
     let executions=sourceBodyLoopExecutions.get(owner);if(executions===undefined){executions=new Map();sourceBodyLoopExecutions.set(owner,executions);}
     if(executions.has(loop.id))return invalid('Source loop repeats its original selection.');
     return await ownerOperation(owner,async()=>{

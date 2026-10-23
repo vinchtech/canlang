@@ -23,4 +23,9 @@ When
    cancel root.id
    set root {capacity=-1}
    return add_days(local_date(now,"UTC"),1)
+ scenario cancel_children(root:Root) by=members
+  require allowed(root)
+  do
+   for child in root.Child as row where row.active limit=100
+    cancel child.id
 Then
