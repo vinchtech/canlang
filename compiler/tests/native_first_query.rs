@@ -2751,3 +2751,15 @@ fn original_no_show_retains_required_event_identity_and_complete_created_tail() 
   let(db,program,_,catalog)=fixture_source("different-root-event.can",&altered);let(_,diagnostics)=prepared_artifact(&program,&db,&catalog);assert!(diagnostics.iter().any(|diagnostic|diagnostic.code=="E6008"),"{diagnostics:?}");
  }
 }
+
+#[test]
+fn original_prepare_branch_counts_keep_independent_current_domains() {
+ let source=include_str!("fixtures/rent-prepare-branch-count.can");
+ let (db,program,ir,catalog)=fixture_source("rent-prepare-branch-count.can",source);
+ let owner=item(&ir,"rent_reservations.prepare");
+ eprintln!("prepare analysis: {:#?}",program.scenario_disclosures().get(&owner.id));
+ let (artifact,diagnostics)=prepared_artifact(&program,&db,&catalog);
+ assert!(diagnostics.is_empty(),"{diagnostics:?}");
+ let operation=artifact["operations"].as_array().unwrap().iter().find(|value|value["name"]=="rent_reservations.prepare").unwrap();
+ assert!(operation["result"]["disclosure"].is_object(),"original full owner needs its real native receipt");
+}

@@ -5552,6 +5552,9 @@ pub(super) fn checked_native_query_influences(
 ) -> Option<Vec<crate::analysis::scenario_disclosure::DisclosureInfluence>> {
     match queries {
         [query] => single_query_shape_valid(query)?,
+        counts if !counts.is_empty()&&counts.len()<=200&&counts.iter().all(|query|query.count.is_some())=>{
+            for query in counts{single_query_shape_valid(query)?;}
+        },
         [first, count] if first.first.is_some() && count.count.is_some() => pair_query_shape_valid(first, count)?,
         [count, first] if count.count.is_some() && first.first.is_some() => assign_count_first_shape_valid(count, first)?,
         [ancestor, first, count] => triple_query_shape_valid(ancestor, first, count, &queries[1..])?,
@@ -5780,7 +5783,7 @@ pub(super) fn constructor_count_queries<'a>(facts:&'a crate::analysis::scenario_
             sites.next()?;if sites.next().is_some(){return None;}
         }
     }
-    if counts.len()!=1{return None;}
+    if counts.is_empty()||counts.len()>200{return None;}
     Some(counts)
 }
 fn constructor_count_influences(facts:&crate::analysis::scenario_disclosure::CheckedScenarioSource)
@@ -8349,21 +8352,17 @@ fn checked_native_ancestor_count_query_plan(
 
 /// A bounded contained COUNT+1 Create uses the same prepared-query skeleton as
 /// first. No runtime handle or parent authority is issued by this source join.
-fn native_count_create_input(
-    effects: &[IrStmt],
-    statement: crate::analysis::NodeKey,
-) -> Option<(&TypedExpr, Span)> {
-    let mut creates = effects.iter().filter_map(|actual| match actual {
-        IrStmt::Create { input, span, .. } if *span == node_span(statement) => {
-            Some((input, *span))
-        }
-        _ => None,
-    });
-    let found = creates.next()?;
-    if creates.next().is_some() {
-        return None;
+fn native_count_create_input(effects:&[IrStmt],statement:crate::analysis::NodeKey)->Option<(&TypedExpr,Span)> {
+    fn visit<'a>(body:&'a [IrStmt],statement:Span,depth:usize,out:&mut Vec<(&'a TypedExpr,Span)>)->Option<()> {
+        if depth>=64{return None;}
+        for actual in body{match actual{
+            IrStmt::Create{input,span,..}if *span==statement=>out.push((input,*span)),
+            IrStmt::If{then_branch,else_branch,..}=>{visit(then_branch,statement,depth+1,out)?;visit(else_branch,statement,depth+1,out)?;},
+            _=>{},
+        }}Some(())
     }
-    Some(found)
+    let mut found=Vec::new();visit(effects,node_span(statement),0,&mut found)?;
+    (found.len()==1).then(||found[0])
 }
 
 fn native_count_original(
@@ -8377,7 +8376,7 @@ fn native_count_original(
     let original = owning.next()?;
     if owning.next().is_some()
         || originals.is_empty()
-        || originals.len() > 2
+        || originals.len()>200 || originals.len()>2&&facts.result.is_some()
         || facts.queries.as_deref()?.len() >= 2 && originals.len() != 2 && constructor_count_queries(facts).is_none()
     {
         return None;
@@ -8678,16 +8677,25 @@ fn constructor_count_source(
     let original=native_count_original(facts,count.statement)?;
     source_owned_void_create(context,owner,original)?;
     let IrItemKind::Scenario{effects,..}=&owner.kind else{return None;};
-    let position=effects.iter().position(|statement|matches!(statement,IrStmt::Create{span,..} if *span==node_span(count.statement)))?;
-    let mut stage=0;
-    for statement in &effects[..position] {
-        match statement {
-            IrStmt::Let{..}|IrStmt::Require{..}=>{},
-            IrStmt::Set{when:None,..}|IrStmt::Create{when:None,..}=>stage+=1,
-            _=>return None,
+    fn at_stage<'a>(body:&'a [IrStmt],target:crate::analysis::NodeKey,mut stage:usize,depth:usize)->Option<(&'a TypedExpr,Span,usize)> {
+        if depth>=64{return None;}
+        for statement in body{
+            if let IrStmt::Create{input,span,when:None,..}=statement && *span==node_span(target){return Some((input,*span,stage));}
+            match statement{
+                IrStmt::Let{..}|IrStmt::Require{..}|IrStmt::Send{when:None,..}=>{},
+                IrStmt::Set{when:None,..}|IrStmt::Create{when:None,..}=>stage+=1,
+                IrStmt::If{then_branch,else_branch,..}=>{
+                    if native_count_create_input(then_branch,target).is_some(){return at_stage(then_branch,target,stage,depth+1);}
+                    if native_count_create_input(else_branch,target).is_some(){return at_stage(else_branch,target,stage,depth+1);}
+                    return None;
+                },
+                _=>return None,
+            }
+            if stage>=200{return None;}
         }
+        None
     }
-    let IrStmt::Create{input,span,when:None,..}=&effects[position] else{return None;};
+    let (input,span,stage)=at_stage(effects,count.statement,0,0)?;
     let IrExpr::Object(entries)=&input.expr else{return None;};
     let parent=&entries.iter().find(|(field,_)|field=="parent")?.1;
     let receiver=count.contained_parent?.0;
@@ -16153,8 +16161,15 @@ fn source_owned_void_create(context: &super::scenario_decisions::FreshSourceCont
     let facts = super::scenario_calls::checked_source(ir,owner,context.db())?;
     let creates = facts.creates.as_deref()?;
     if creates.is_empty() || creates.len()>200 || !creates.iter().any(|value|std::ptr::eq(value,original)) {return None;}
-    let top:Vec<_>=effects.iter().filter_map(|statement|match statement{
-        IrStmt::Create{span,binding:Some(binding),when:None,..}=>Some((*span,binding)),_=>None}).collect();
+    fn create_sites<'a>(body:&'a [IrStmt],depth:usize,sites:&mut Vec<(Span,&'a String)>)->Option<()> {
+        if depth>=64{return None;}
+        for statement in body{match statement{
+            IrStmt::Create{span,binding:Some(binding),when:None,..}=>sites.push((*span,binding)),
+            IrStmt::If{then_branch,else_branch,..}=>{create_sites(then_branch,depth+1,sites)?;create_sites(else_branch,depth+1,sites)?;},
+            _=>{},
+        }}Some(())
+    }
+    let mut top=Vec::new();create_sites(effects,0,&mut top)?;
     if top.len()!=creates.len() || !top.iter().zip(creates).all(|((span,binding),source)|
         *span==node_span(source.node) && **binding==source.binding) {return None;}
     fn closed(body:&[IrStmt],depth:usize)->bool {
@@ -16162,7 +16177,7 @@ fn source_owned_void_create(context: &super::scenario_decisions::FreshSourceCont
             IrStmt::Let{..}|IrStmt::Require{..}|IrStmt::Set{when:None,..}
                 |IrStmt::Send{binding:Some(_),..}|IrStmt::Emit{..}=>true,
             IrStmt::If{then_branch,else_branch,..}=>closed(then_branch,depth+1)&&closed(else_branch,depth+1),
-            IrStmt::Create{binding:Some(_),when:None,..}=>depth==0,
+            IrStmt::Create{binding:Some(_),when:None,..}=>true,
             _=>false,
         })
     }
