@@ -54,6 +54,7 @@ pub(super) fn collect(ir:&IrProgram,owner:&IrItem,context:&super::scenario_decis
         let(parameter,root,parents)=receiver(ir,base,roots,0)?;
         let model=&parents.last().copied().unwrap_or(root);
         let transport=|ty:&ResolvedType|super::source_send_data::data_type(ir,ty).or_else(||match ty{
+            ResolvedType::Scalar(crate::analysis::Scalar::File)=>Some("file".into()),
             ResolvedType::Record{symbol,stored:true}if matches!(ir.items.get(symbol.0 as usize)?.kind,IrItemKind::Model{..})=>Some(ir.items[symbol.0 as usize].canonical.clone()),_=>None});
         if let IrExpr::Member{base,field}=&value.expr
                 &&base.ty==(ResolvedType::Record{symbol:*model,stored:true})
@@ -89,7 +90,8 @@ pub(super) fn collect(ir:&IrProgram,owner:&IrItem,context:&super::scenario_decis
     }}
     // Constructor field DATA is observed exactly where the original field
     // expression executes. Unknown branch/loop write counts never guess a
-    // stage, and File/derived fields cannot enter the field loan.
+    // stage. File loans remain exact identities for the ordinary receiving
+    // File assignment lifecycle; derived values have no field loan.
     fn constructors(ir:&IrProgram,owner:&IrItem,context:&super::scenario_decisions::FreshSourceContext<'_>,body:&[IrStmt],roots:&mut BTreeMap<String,SymbolId>,source:&serde_json::Value,module:&str,mut stage:usize,loans:&mut HashMap<Span,serde_json::Value>)->Option<usize>{
         for statement in body{match statement{
             IrStmt::Create{input,binding,..}=>{

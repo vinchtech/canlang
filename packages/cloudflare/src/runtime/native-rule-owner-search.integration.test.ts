@@ -25,7 +25,7 @@ import { installNativeFileInventory } from './file-inventory.js';
 import { createCanonicalFileBinding } from './bound-files.js';
 import { createFileJourneyKernel, type FileJourneyBindings } from '@canlang/interfaces/uploads/kernel';
 import { createUploadIntent, appendUploadContentAtOffset, completeUploadContent, sha256Hex, DEFAULT_FILE_POLICY } from '@canlang/files/upload';
-import { authorizeAttach, finalizeUpload, observeFinalizedFile, readCurrentFinalizedBytes,
+import { authorizeAttach, blobKeyForFile, finalizeUpload, observeFinalizedFile, readCurrentFinalizedBytes,
   readCurrentFinalizedSnapshot, readFinalizedBytes, readFinalizedFile, recordAttachment,
   revalidateRetainedFinalizedFile } from '@canlang/files/finalize';
 import { TestOnlyManualClock, TestOnlyCounterIntentIds, TestOnlyCounterFileIds,
@@ -4026,6 +4026,46 @@ it('reverses the original Stock movement through granted parent reference and nu
    const after=await query({model:asModel('stock.Movement'),authority:'owner'});assert.equal(after.length,before.length+(mode==='allowed'?1:0),mode);assert.equal((await store.outboxPending()).length,0);
    if(mode==='allowed'){const reversed=after.find(row=>!before.some(old=>old.id===row.id));assert.ok(reversed);assert.deepEqual(reversed.parent,parent);assert.equal(reversed.data.quantity,'-3');assert.deepEqual(reversed.data.location,{id:'location'});assert.deepEqual(reversed.data.reversal,{id:'original'});assert.equal(reversed.data.order,null);assert.deepEqual(reversed.data.actor,{id:user.user_id});const replay=await invoker.invokeMutation(request,identity);assert.ok('result'in replay&&replay.result.status==='replayed');assert.deepEqual(await query({model:asModel('stock.Movement'),authority:'owner'}),after);}
    else if(mode!=='grant-race')assert.deepEqual(after,before,mode+': denied DATA or guard leaves complete ledger untouched');
+  }
+ }finally{await rm(directory,{recursive:true,force:true});}
+});
+
+
+it('decides the original Expense by copying only granted receipt identity through the physical File lifecycle', {timeout:240000},async()=>{
+ const directory=await mkdtemp(join(tmpdir(),'can-expense-decide-'));
+ try{
+  const source=join(root,'compiler/tests/fixtures/expense-decide-original.can'),original=await readFile(join(root,'draft/apps/CanExpense/CanExpense.can'),'utf8'),text=await readFile(source,'utf8');
+  const start=original.indexOf('  scenario decide('),end=original.indexOf('   examples',start);assert.ok(text.includes(original.slice(start,end)));
+  const{stdout}=await promisify(execFile)(compiler,['compile','--format=json','--native-scenario-receipts','--catalog',catalog,source,join(root,'draft/shared/Employees.can'),join(root,'draft/shared/Locations.can')],{cwd:root,timeout:60000,maxBuffer:32*1024*1024});
+  const artifact=JSON.parse(stdout)as CompileArtifact,asm=await assembleModules({artifact,sourcePath:source},{workDir:directory,stdlibUrl:new URL('./stdlib.js',import.meta.url).href,uiUrl:import.meta.resolve('@canlang/ui')});
+  assert.equal(artifact.operations?.find(operation=>operation.name==='expense.decide')?.result?.disclosure,undefined,'File identity loan grants no native saved result');
+  for(const mode of ['approved','rejected','withheld','missing','foreign','inactive','wrong-reviewer','empty-reason','stale','grant-race','identity-race','physical-race']){
+   const{now,identities,team,user,membership,identity}=await member('expense-decide-'+mode,['expense.reviewer']);
+   const claimant=await identities.createUser({email:mode+'@expense-claimant.test',password_hash:'unused',email_verified:true});
+   const scope={app:'CanExpense',owner:team.team_id,ownerPackage:'expense'},authority:FileRetirementAuthority={app:scope.app,stateOwner:scope.app,stateStoreId:'decide-state',fileStoreId:'decide-files',receiver:{app:scope.app,owner:team.team_id,team:team.team_id}};
+   const{store}=createTestMemoryStorage(authority,[STATE_FILE_REFERENCE_PRODUCER,WORK_FILE_REFERENCE_PRODUCER]);await installNativeFileInventory({artifact,asm,store,authority,scope,now:()=>now,verifyOwner:async()=>{assert.ok(await identities.findTeamById(team.team_id));}});
+   const clock=new TestOnlyManualClock(now),blobs=new TestOnlyMemoryBlobStore(),files=new TestOnlyMemoryFinalizedStore(),intents=new TestOnlyMemoryIntentStore();
+   const physical={clock,blobs,files,upload:{clock,intents,blobs,policy:DEFAULT_FILE_POLICY,intentIds:new TestOnlyCounterIntentIds(),intentTtlMs:3600000,urlBase:'https://expense.test'},finalize:{clock,intents,blobs,files,fileIds:new TestOnlyCounterFileIds()}};
+   const retention={unattachedHorizonMs:3600000,retentionMs:86400000},observation={policy:physical.upload.policy,retention};
+   const kernel=createFileJourneyKernel({maxBytes:physical.upload.policy.maxBytes,createIntent:input=>createUploadIntent(physical.upload,input),append:(id,caller,bytes,offset)=>appendUploadContentAtOffset(physical.upload,id,caller,bytes,offset),complete:(id,caller)=>completeUploadContent(physical.upload,id,caller),finalize:input=>finalizeUpload(physical.finalize,input),authorizeAttach:(ref,caller)=>authorizeAttach(physical.finalize,ref,caller),readProvenance:(ref,caller)=>readFinalizedFile(physical.finalize,ref,caller),recordAttachment:(ref,record,caller)=>recordAttachment(physical.finalize,ref,record,caller),readBytes:(ref,caller)=>readFinalizedBytes(physical.finalize,ref,caller),readCurrentBytes:(ref,caller,policy)=>readCurrentFinalizedBytes(physical.finalize,ref,caller,{...observation,retention:policy}),readCurrentSnapshot:(ref,caller,policy)=>readCurrentFinalizedSnapshot(physical.finalize,ref,caller,{...observation,retention:policy}),observeFile:(ref,caller,policy)=>observeFinalizedFile(physical.finalize,ref,caller,{...observation,retention:policy}),revalidateFile:(saved,caller,policy)=>revalidateRetainedFinalizedFile(physical.finalize,saved,caller,{...observation,retention:policy})} satisfies FileJourneyBindings);
+   const receiver={app:scope.app,owner:team.team_id,team:team.team_id,principal:claimant.user_id},bytes=new TextEncoder().encode('Exact original receipt');
+   const intent=createUploadIntent(physical.upload,{receiver,binding:{adapter:'deployment.web',deliveryId:'receipt',resultPath:'receipt'},request:{upload_id:'receipt',operation:'expense.decide',field:'/receipt',arguments:{},name:'receipt.txt',type:'text/plain',size:String(bytes.length)}});assert.ok(intent.status==='granted');
+   assert.equal(appendUploadContentAtOffset(physical.upload,intent.intentId,receiver,bytes,0).status,'appended');assert.equal(completeUploadContent(physical.upload,intent.intentId,receiver).status,'completed');
+   const finalized=finalizeUpload(physical.finalize,{intentId:intent.intentId,retryId:'receipt',bytesDigest:sha256Hex(bytes),caller:receiver});assert.ok(finalized.status==='finalized');
+
+   if(mode==='foreign'){const current=files.get(finalized.result.file);assert.ok(current);files.put({...current,owner:{...current.owner,owner:'foreign-owner',team:'foreign-team'}});}
+   const row=(model:string,id:string,data:Record<string,unknown>,parent:StoredRow['parent']=null)=>({kind:'insert'as const,model:asModel(model),row:{...makeRow({id:asId(id),data}),parent}}),amount={minor:'2500',currency:'EUR'},employee={home:{id:'site'},locations:[{id:'site'}],active:true,operator_wide:false,start:'2026-01-01',end:null,role:'Operator',skills:[],name:null,manager:null,private_notes:null,document:null};
+   const expense=row('expense.Expense','expense',{receipt_readable:mode!=='withheld',location:{id:'site'},corrects:null,authorization:null,purpose:'Travel',category:'Travel',amount,business_date:'2026-10-01',receipt:{id:mode==='missing'?'unissued-file':finalized.result.file},reviewer:{id:mode==='wrong-reviewer'?claimant.user_id:user.user_id},status:'submitted',submission:'1',withdrawal:null,decision:null,decided_by:null,decided_at:null},{model:asModel('employee.Employee'),id:asId('claimant')});
+   await store.commit(makeBatch(await store.readRevision(),{writes:[row('rent_catalog.Location','site',{name:'Office',address:'Example',timezone:'UTC',currency:'EUR',hours:'09:00-18:00',arrival:'Reception',active:true}),row('employee.Employee','claimant',{...employee,user:{id:claimant.user_id}}),row('employee.Employee','reviewer',{...employee,user:{id:user.user_id},active:mode!=='inactive'}),expense]}));
+   const commit=store.commit.bind(store),load=store.load.bind(store);let raced=false;
+   store.commit=async batch=>{if(mode==='grant-race'&&!raced&&batch.writes.some(write=>write.model==='expense.Decision')){raced=true;const current=await load(asModel('expense.Expense'),asId('expense'));assert.ok(current);await commit(makeBatch(await store.readRevision(),{writes:[{kind:'update',model:asModel('expense.Expense'),id:current.id,expectedVersion:current.version,row:{...current,version:asVersion(current.version+1),data:{...current.data,receipt_readable:false}}}]}));}return commit(batch);};
+   const fileBinding=createCanonicalFileBinding(kernel,retention),observe=fileBinding.observe!;
+   const binding={...fileBinding,observe:async(...args:Parameters<typeof observe>)=>{const observation=await observe(...args);if(!raced&&['identity-race','physical-race'].includes(mode)){raced=true;if(mode==='identity-race')await identities.setMembershipRoles(membership.membership_id,[]);else{const record=files.get(finalized.result.file);assert.ok(record);blobs.remove(blobKeyForFile(record.file.id));}}return observation;}};
+   const invoker=buildInvoker(artifact,asm,store,{memberships:identities,now:()=>now,files:binding}),request={operation:'expense.decide',operation_id:operationId(now),inputs:{expense:{id:'expense',version:mode==='stale'?'2':'1'},approve:mode!=='rejected'&&mode!=='empty-reason',reason:mode==='empty-reason'?'':'Original reviewed decision'}};
+   const result=await invoker.invokeMutation(request,identity),success=['approved','rejected'].includes(mode);assert.equal('result'in result,success,mode+': '+JSON.stringify(result));if(mode.endsWith('-race'))assert.ok(raced,mode);if(mode==='withheld'&&'error'in result)assert.equal(result.error.code,'forbidden');
+   const current=await load(asModel('expense.Expense'),asId('expense')),decisions=await store.query({model:asModel('expense.Decision'),authority:'owner'});assert.ok(current);assert.equal(decisions.length,success?1:0,mode);
+   if(success){assert.equal(current.data.status,mode);assert.deepEqual(decisions[0]!.data.receipt,{id:finalized.result.file});assert.deepEqual(decisions[0]!.data.amount,amount);assert.equal(decisions[0]!.data.submission,'1');assert.deepEqual(decisions[0]!.data.reviewer,{id:user.user_id});assert.equal(files.get(finalized.result.file)?.state,'attached');const replay=await invoker.invokeMutation(request,identity);assert.ok('result'in replay&&replay.result.status==='replayed');assert.deepEqual(await store.query({model:asModel('expense.Decision'),authority:'owner'}),decisions);}
+   else if(mode!=='grant-race')assert.deepEqual(current,expense.row,mode+': permission or physical File refusal rolls back both CREATE and SET');
   }
  }finally{await rm(directory,{recursive:true,force:true});}
 });
