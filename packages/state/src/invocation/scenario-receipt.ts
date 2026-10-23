@@ -1666,7 +1666,7 @@ function checkSourceEmissions(value:unknown,source:unknown):NonNullable<Scenario
 
 /** Loader checker; callers cannot turn this data into a bound generated def. */
 function checkRetainedGuardedHandler(value: unknown, source: unknown): void {
-  const frame=object(value,['source','owner','event','node','rules']);
+  const frame=object(value,['source','owner','event','node','rules',...(typeof value==='object'&&value!==null&&Object.hasOwn(value,'queries')?['queries']:[])]);
   origin(frame['source']);
   const node=object(frame['node'],['start','end']);
   const rules=list(frame['rules']).map(text);
@@ -1676,6 +1676,11 @@ function checkRetainedGuardedHandler(value: unknown, source: unknown): void {
       (node['start'] as number)<0 || (node['end'] as number)<=(node['start'] as number) ||
       rules.length===0 || new Set(rules).size!==rules.length) {
     return invalid('retained SEND frame lacks its complete original handler and guard census.');
+  }
+  if(Object.hasOwn(frame,'queries')){
+    const queries=object(frame['queries'],['version','operation','source','sites']),originSource=object(frame['source'],['module','path','sha256']);
+    if(queries['version']!==1||queries['operation']!==frame['owner']||object(queries['source'],['module','path','sha256'])['path']!==originSource['path']||object(queries['source'],['module','path','sha256'])['sha256']!==originSource['sha256'])return invalid('Retained query census changed its owning source.');
+    const sites=list(queries['sites']);if(sites.length===0||sites.length>MAX_ITEMS)return invalid('Retained query census must be finite and nonempty.');
   }
 }
 
@@ -2305,7 +2310,7 @@ function scenarioReceiptOwnerBudget(def:GeneratedOperationDef,bound:BoundPlan):{
   const extended=bound.leaveRequestDecision!==undefined||bound.leaveDecideDecision!==undefined||
     bound.referRejectDecision!==undefined||bound.memberRetryDecision!==undefined||bound.invoiceOverdueDecision!==undefined||
     bound.rentMovementRefundDecision!==undefined||bound.invoiceCollectDecision!==undefined||
-    bound.invoiceIssueDecision!==undefined||bound.rentNoticeDecision!==undefined;
+    bound.invoiceIssueDecision!==undefined||bound.rentNoticeDecision!==undefined||hasRetainedQueryBudget(def);
   const loops=bound.plan.sourceEmissions===undefined?undefined:checkSourceEmissions(bound.plan.sourceEmissions,bound.plan.source);
   const emissions=loops===undefined?undefined:Object.freeze({
     maxRows:loops.loops.reduce((sum,loop)=>sum+loop.maximum,0)+1,maxWork:200_000,maxSourceNodes:200_000,
@@ -3486,6 +3491,11 @@ export interface ScenarioReceiptSendProducerInput {
 export interface ScenarioReceiptSendStaging { readonly effects: SystemStaging; readonly delivery: DeliveryRef }
 const frameworkProducers = new WeakMap<GeneratedOperationDef, ScenarioReceiptFrameworkProducer>();
 const frameworkModelInputs = new WeakMap<GeneratedOperationDef, ReadonlyMap<string, ReadonlyMap<string, ModelLexicalSnapshotProfile>>>();
+// Issued only after the actual defining framework producer has installed the
+// complete source-owned query census. Descriptor presence alone grants no budget.
+const retainedQueryBudgets=new WeakSet<GeneratedOperationDef>();
+function hasRetainedQueryBudget(def:GeneratedOperationDef):boolean{return retainedQueryBudgets.has(def);}
+
 export function bindScenarioReceiptFrameworkProducer(def: GeneratedOperationDef, producer: ScenarioReceiptFrameworkProducer): void {
   const bound = boundPlans.get(def);
   const retained=bound?.plan.retainedGuardedHandler;
@@ -3567,6 +3577,8 @@ export function bindScenarioReceiptFrameworkProducer(def: GeneratedOperationDef,
       const revisionName = text(revisionField['name']);
       const fields = list(modelField['fields']).map(text);
       const declaredFields = bound.artifactModels.get(modelName as ModelName)?.fields;
+      const retainedEvent=bound.plan.retainedGuardedHandler;
+      const unusedRevision=retainedEvent?.owner===def.name&&retainedEvent.event===event['event']&&retainedEvent.rules.includes(rule)&&revisionField['occurrence']===null;
       const eventAudit=def.name==='events.attendee_notice' && bound.plan.eventNoticeAudit!==undefined;
       if (eventAudit) {
         const profile=checkEventNoticeAuditPlan(bound.plan.eventNoticeAudit,bound.plan.source);
@@ -3582,7 +3594,7 @@ export function bindScenarioReceiptFrameworkProducer(def: GeneratedOperationDef,
       if (event['handler'] !== def.name || typeof event['event'] !== 'string' || event['event'] === '' ||
           modelNameField === revisionName || !interval(modelField['declaration']) || !interval(modelField['occurrence']) ||
           !interval(revisionField['declaration']) ||
-          (bound.invoiceOverdueDecision === undefined ? !interval(revisionField['occurrence']) :
+          (bound.invoiceOverdueDecision === undefined ? !unusedRevision&&!interval(revisionField['occurrence']) :
             revisionField['occurrence'] !== null) || !interval(event['predicate']) ||
           fields.some((field, index) => index > 0 && fields[index - 1]! >= field ||
             (bound.invoiceOverdueDecision !== undefined && field === 'balance' ?
@@ -3687,10 +3699,23 @@ export function bindScenarioReceiptFrameworkProducer(def: GeneratedOperationDef,
     }
     modelInputs.set(rule, models);
   }
+  if(retained?.queries!==undefined){
+    const queries=retained.queries,ids=new Set<string>();
+    if(retained.owner!==def.name||queries.operation!==def.name||queries.source.path!==metadata.source.path||queries.source.sha256!==metadata.source.sha256||queries.source.module!==def.name.slice(0,def.name.lastIndexOf('.'))||retained.rules.length!==guardRules.size||retained.rules.some(rule=>!guardRules.has(rule)))return invalid('Retained queries lack their installed original handler and complete Rules.');
+    for(const value of queries.sites){
+      const site=object(value,['id','source','node','model','parentModel','parentSite','predicateSite','predicateKind','order','archived','firstSite','deriveChain']);
+      const model=text(site['model']) as ModelName,declaration=bound.artifactModels.get(model);
+      const at=(value:unknown)=>{const node=object(value,['start','end']);return Number.isSafeInteger(node['start'])&&Number.isSafeInteger(node['end'])&&Number(node['start'])>=0&&Number(node['end'])>Number(node['start']);};
+      const source=object(site['source'],['module','path','sha256']);origin(source);
+      if(declaration===undefined||ids.has(text(site['id']))||site['parentModel']!==(declaration.parent??null)||site['archived']!=='exclude'||!at(site['node'])||(site['parentSite']===null)!==(site['parentModel']===null)||site['parentSite']!==null&&!at(site['parentSite'])||(site['predicateSite']===null)!==(site['predicateKind']==='none')||!['none','callback'].includes(text(site['predicateKind']))||site['predicateSite']!==null&&!at(site['predicateSite'])||site['firstSite']!==null&&!at(site['firstSite']))return invalid('Retained query changed its complete canonical Model domain or checked source.');
+      list(site['deriveChain']).forEach(text);list(site['order']);ids.add(text(site['id']));
+    }
+  }
   frameworkProducers.set(def, Object.freeze({ ...deepFreeze(metadata), stage: producer.stage, read: producer.read,
     ...(producer.evaluateGuard === undefined ? {} : { evaluateGuard: producer.evaluateGuard }),
     ...(producer.prepareReceiptOrigin === undefined ? {} : { prepareReceiptOrigin: producer.prepareReceiptOrigin }) }));
   frameworkModelInputs.set(def, modelInputs);
+  if(retained?.queries!==undefined)retainedQueryBudgets.add(def);
 }
 
 function primitiveInputType(type: unknown): type is CanTypeId {
@@ -5207,11 +5232,11 @@ async function captureSendLexical(call: AdmittedCall, owner: ReceiptOwnerSession
         const payload = object(eventPayload, eventPayloadFields(call,event));
         const ref = decodeValue(event.modelField.model, payload[event.modelField.name]) as { readonly id: string };
         if (row.id !== ref.id || row.archivedAt !== null) return invalid('event SEND model differs from its current retained source row.');
-        if (call.def.name === 'maintain.remind' || call.def.name === 'invoice.overdue' ||
+        if (call.def.name === 'maintain.remind' || state.bound.invoiceOverdueDecision!==undefined ||
             call.def.name === 'rent_reservations.correspondence' || call.def.name === 'rent_reservations.remind') {
           const admitted = call.recordRefs.find(candidate => candidate.param === event.modelField.name &&
             candidate.model === event.modelField.model && candidate.id === ref.id);
-          const invoice = call.def.name === 'invoice.overdue';
+          const invoice = state.bound.invoiceOverdueDecision!==undefined;
           const notice = call.def.name.startsWith('rent_reservations.');
           if (event.event !== (invoice ? 'invoice.Overdue' : notice ?
               call.def.name === 'rent_reservations.correspondence' ?
@@ -5401,7 +5426,7 @@ async function captureSendLexical(call: AdmittedCall, owner: ReceiptOwnerSession
     return deepFreeze(Object.fromEntries(guard.inputs.map(input => [input.name, values[input.name]])));
   }
   if (models.length === 0) return deepFreeze(values);
-  const privateOwner=state.bound.plan.retainedGuardedHandler!==undefined && retainedGuardedAdmissions.has(call) &&
+  const privateOwner=state.bound.plan.retainedGuardedHandler!==undefined && hasRetainedWorkAdmission(call) &&
     call.context.kind==='trusted' && call.context.actor===null;
   const privateEvent = privateOwner || event !== undefined && models.length === 1 && models[0]!.name === 'eventTerm';
   if (owner.session === null || !privateEvent && (producer?.app !== call.context.app || producer.readPolicies === undefined) ||
@@ -5869,7 +5894,7 @@ export async function beginScenarioReceiptMutation(call: AdmittedCall, store: St
   input: ScenarioReceiptMutationInput): Promise<ScenarioReceiptMutationSession> {
   const state = capture(call, store);
   try {
-    if(state.bound.plan.retainedGuardedHandler!==undefined && !retainedGuardedAdmissions.has(call)) {
+    if(state.bound.plan.retainedGuardedHandler!==undefined && !hasRetainedWorkAdmission(call)) {
       return invalid('retained SEND frame lacks its actual ordinary Work admission.');
     }
     if (ownerSessions.has(call) || state.pending !== 0 || state.observations.length !== 0 || state.intrinsics.length !== 0 || state.returnId !== null) return invalid('one owner session must begin before scenario observations/return completion.');
@@ -6069,8 +6094,8 @@ export async function beginScenarioReceiptMutation(call: AdmittedCall, store: St
       finalizeRefusal:async error=>{
         try {
           ownerHealthy(owner);
-          const admitted=retainedGuardedAdmissions.get(call);
-          if(state.bound.plan.retainedGuardedHandler===undefined || admitted===undefined || admitted.refused ||
+          const admitted=retainedGuardedAdmissions.get(call),due=retainedDueAdmissions.has(call);
+          if(state.bound.plan.retainedGuardedHandler===undefined || admitted===undefined&&!due || admitted?.refused ||
               !isAuthoredRequireFailure(error) || owner.executingCall!==call || owner.busy || state.pending!==0 ||
               owner.activeSend!==null || owner.activeOwnerDecision!==null || owner.activeEventDecision!==null ||
               owner.activeTermDecision!==null || owner.activeLeaveDecision!==null || owner.activeLeaveDecideDecision!==null) {
@@ -6082,8 +6107,8 @@ export async function beginScenarioReceiptMutation(call: AdmittedCall, store: St
           // from an abandoned CREATE/SET overlay. Only the exact failed Work
           // terminal remains, checked separately at retention below.
           const empty=deepFreeze({writes:[],history:[],outbox:[],uniqueClaims:[],uniqueReleases:[],resolvedDefaults:{},schedules:[]});
-          owner.finalized=empty;owner.commitEffects=empty;admitted.refused=true;
-          admitted.frameworkWrites.clear();admitted.frameworkVersions.clear();admitted.schedules.length=0;
+          owner.finalized=empty;owner.commitEffects=empty;
+          if(admitted!==undefined){admitted.refused=true;admitted.frameworkWrites.clear();admitted.frameworkVersions.clear();admitted.schedules.length=0;}
           owner.callGuards.length=0;owner.storedFileChecks.length=0;
           sourceEffectGuards.delete(owner);sourceEffectGrantCounts.delete(owner);
           state.rowIdGuards.length=0;state.files.length=0;
@@ -10360,7 +10385,7 @@ export function bindScenarioSourceSendDataProducer(def:GeneratedOperationDef,pro
   const policy=captureSourcePolicyTable(bound,producer.policy,'SEND DATA policy differs from its owning model.');
   const readPolicies=captureSourceReadPolicies(producer.readPolicies);
   const sites=list(dataCopy(producer.sites)).map(value=>{
-    const site=object(value,['source','owner','node','operation','binding','parameters',...(Object.hasOwn(value as object,'queries')?['queries']:[])]);origin(site['source']);
+    const site=object(value,['source','owner','node','operation','binding','parameters',...(typeof value==='object'&&value!==null&&Object.hasOwn(value,'queries')?['queries']:[])]);origin(site['source']);
     if(site['owner']!==def.name||stableStringify(site['source'])!==stableStringify(bound.plan.source))return invalid('SEND DATA source owner mismatch.');
     const node=object(site['node'],['start','end']);
     if(!Number.isSafeInteger(node['start'])||!Number.isSafeInteger(node['end'])||Number(node['start'])<0||Number(node['end'])<=Number(node['start']))return invalid('SEND DATA occurrence is invalid.');
@@ -10506,7 +10531,7 @@ export function bindScenarioSourceEmitDataProducer(def:GeneratedOperationDef,pro
   const readPolicies=captureSourceReadPolicies(producer.readPolicies);
   const events=list(dataCopy(producer.events)).map(text);if(events.length>200||new Set(events).size!==events.length)return invalid('EMIT DATA declared event census is invalid.');
   const sites=list(dataCopy(producer.sites)).map(value=>{
-    const site=object(value,['source','owner','node','event','parameters',...(Object.hasOwn(value as object,'references')?['references']:[]),...(Object.hasOwn(value as object,'queries')?['queries']:[])]);origin(site['source']);
+    const site=object(value,['source','owner','node','event','parameters',...(Object.hasOwn(value as object,'references')?['references']:[]),...(typeof value==='object'&&value!==null&&Object.hasOwn(value,'queries')?['queries']:[])]);origin(site['source']);
     if(site['owner']!==def.name||stableStringify(site['source'])!==stableStringify(bound.plan.source))return invalid('EMIT DATA source owner mismatch.');
     const node=object(site['node'],['start','end']);
     if(!Number.isSafeInteger(node['start'])||!Number.isSafeInteger(node['end'])||Number(node['start'])<0||Number(node['end'])<=Number(node['start']))return invalid('EMIT DATA occurrence is invalid.');
@@ -12689,6 +12714,9 @@ export function noteRetainedEventAdmission(call: AdmittedCall, admission: Retain
   retainedEventAdmissions.set(call, deepFreeze(raw) as unknown as RetainedEventAdmission);
 }
 const dueWorkAdmissions = new WeakMap<AdmittedCall, DueWorkAdmission>();
+const retainedDueAdmissions=new WeakSet<AdmittedCall>();
+function hasRetainedWorkAdmission(call:AdmittedCall):boolean{return retainedGuardedAdmissions.has(call)||retainedDueAdmissions.has(call);}
+
 export function noteDueWorkAdmission(call: AdmittedCall, admission: DueWorkAdmission): void {
   if (dueWorkAdmissions.has(call)) return invalid('duplicate due Work admission for one admitted call.');
   if (typeof admission !== 'object' || admission === null || Array.isArray(admission)) return invalid('due Work admission requires its defining shape.');
@@ -12714,6 +12742,21 @@ export function noteDueWorkAdmission(call: AdmittedCall, admission: DueWorkAdmis
   const context = call.context as { readonly kind?: unknown; readonly source?: unknown; readonly trustedSource?: unknown };
   if (context.kind !== 'trusted' || context.source !== 'schedule' ||
     context.trustedSource !== `schedule:${admission.event}`) return invalid('due Work admission differs from its admitted trusted schedule call.');
+  const retained=boundPlans.get(call.def as GeneratedOperationDef)?.plan.retainedGuardedHandler;
+  if(retained!==undefined){
+    const def=call.def as GeneratedOperationDef,payload=object(admission.eventPayload,def.descriptor.inputs.map(field=>field.name));
+    const write=staged as {row?:StoredRow};
+    if(retained.owner!==def.name||retained.event!==admission.event||call.context.actor!==null||scope.app!==call.context.app||scope.owner!==(call.context.team?.teamId??call.context.app)||scope.ownerPackage!==def.name.slice(0,def.name.lastIndexOf('.'))||write.row?.data['event']!==retained.event||write.row.data['occurrenceId']!==admission.occurrenceId||write.row.data['key']!==admission.key||write.row.data['scopeOwner']!==scope.owner||write.row.data['scopeApp']!==scope.app||write.row.data['scopeOwnerPackage']!==scope.ownerPackage)return invalid('Retained due handler changed its original Work event/scope/head.');
+    for(const field of def.descriptor.inputs){
+      if(field.kind!=='ref'){if(stableStringify(payload[field.name])!==stableStringify(call.inputs[field.name]))return invalid('Retained due scalar differs from its actual Work payload.');continue;}
+      if(Object.hasOwn(def.inputArrays,field.name))return invalid('Retained due needs original singular Model inputs.');
+      if(payload[field.name]===null){if(field.nullable!==true||call.inputs[field.name]!==null)return invalid('Retained due nullable Model differs from its Work payload.');continue;}
+      const original=decodeValue(field.model,payload[field.name]) as {readonly id:string};
+      const admitted=call.recordRefs.filter(ref=>ref.param===field.name);
+      if(admitted.length!==1||admitted[0]!.model!==field.model||admitted[0]!.id!==original.id||admitted[0]!.row.archivedAt!==null)return invalid('Retained due Model differs from its actual admitted current row.');
+    }
+    retainedDueAdmissions.add(call);
+  }
   dueWorkAdmissions.set(call, deepFreeze(dataCopy(admission)));
 }
 function isDueWorkWrite(write: unknown): boolean {
@@ -13526,6 +13569,7 @@ export function retainScenarioReceipt(call: AdmittedCall, effects: ExecutionEffe
   let state = captures.get(call);
   const owner = ownerSessions.get(call); ownerSessions.delete(call);
   const dueAdmission = dueWorkAdmissions.get(call); dueWorkAdmissions.delete(call);
+  const retainedDue=retainedDueAdmissions.has(call);retainedDueAdmissions.delete(call);
   const retainedEventAdmission = retainedEventAdmissions.get(call); retainedEventAdmissions.delete(call);
   const retainedGuarded=retainedGuardedAdmissions.get(call);retainedGuardedAdmissions.delete(call);
   if (owner !== undefined) {
@@ -13626,7 +13670,7 @@ export function retainScenarioReceipt(call: AdmittedCall, effects: ExecutionEffe
     return undefined;
   }
   if(state?.bound.plan.retainedGuardedHandler!==undefined) {
-    if(retainedGuarded===undefined || owner===undefined || effects.result!==null ||
+    if(retainedGuarded===undefined&&!retainedDue || owner===undefined || effects.result!==null ||
         state.returnId!==null || state.observations.length!==0 || state.intrinsics.length!==0 || state.queries.length!==0) {
       return invalid('retained SEND frame cannot form a result association or escape its original owner.');
     }

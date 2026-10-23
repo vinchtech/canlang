@@ -5417,6 +5417,8 @@ async function bindScenarioFrameworkProducers(asm: AssembledModules, artifact: C
       .sort((left, right) => right.length - left.length);
     const ownerPackage = owners[0];
     if (ownerPackage === undefined) throw new AssemblyCorrespondenceError('SEND lacks its original callable package.');
+    const retainedQueries=plan?.retainedGuardedHandler;
+    if(retainedQueries?.queries!==undefined)checkAuthorityQuerySites(retainedQueries.queries,loaded,{artifact,operation:def.name},{path:retainedQueries.source.path,sha256:retainedQueries.source.sha256},ownerPackage,'handler');
     nativeSourceSendOwners.set(def, Object.freeze({ ownerPackage }));
     const live = (call: AdmittedCall): NativeScenarioExecution => {
       const active = nativeScenarioExecutions.get(call);
@@ -5538,6 +5540,9 @@ async function bindScenarioFrameworkProducers(asm: AssembledModules, artifact: C
         const declaredFields = artifact.models?.find(model => model.name === modelField.model)?.fields;
         const invoiceOverdueDecision = (plan as typeof plan & { readonly invoiceOverdueDecision?:
           { readonly owner: string; readonly sendRule: { readonly rule: string } } }).invoiceOverdueDecision;
+        const retainedEvent=plan.retainedGuardedHandler;
+
+        const unusedRevision=retainedEvent?.owner===def.name&&retainedEvent.event===source.event&&retainedEvent.rules.includes(emitted.rule)&&revisionField.occurrence===null;
         const invoiceOverdueEvent = def.name === 'invoice.overdue' &&
           invoiceOverdueDecision?.owner === 'invoice.overdue' &&
           invoiceOverdueDecision.sendRule.rule === emitted.rule;
@@ -5573,9 +5578,9 @@ async function bindScenarioFrameworkProducers(asm: AssembledModules, artifact: C
             typeof revisionField.name !== 'string' || revisionField.type !== 'int' ||
             modelField.name === revisionField.name || !interval(modelField.declaration) || !interval(modelField.occurrence) ||
             !interval(revisionField.declaration) ||
-            !(invoiceOverdueEvent ? revisionField.occurrence === null : interval(revisionField.occurrence)) ||
+            !(invoiceOverdueEvent ? revisionField.occurrence === null : unusedRevision||interval(revisionField.occurrence)) ||
             !interval(source.predicate) ||
-            (def.name === 'invoice.overdue' && (!invoiceOverdueEvent ||
+            (def.name === 'invoice.overdue' && retainedEvent===undefined && (!invoiceOverdueEvent ||
               stableStringify(fields) !== stableStringify(['balance', 'state']))) ||
             ((def.name === 'rent_reservations.correspondence' || def.name === 'rent_reservations.remind') &&
               (!rentNoticeEvent || stableStringify(fields) !== stableStringify(rentNoticeFields) ||
@@ -12070,7 +12075,7 @@ async function runScenarioExecution(
           Object.defineProperty(inputs, input.name, { enumerable: true,
             value });
         }
-        if (selected.guard.owner === 'invoice.overdue' && !invoiceOverdueGuard) {
+        if (selected.guard.owner === 'invoice.overdue' && !internalRetainedGuarded && !invoiceOverdueGuard) {
           return refuseRecordBinding('Invoice overdue SEND lacks its exact checked Rule owner.');
         }
         if (selected.guard.owner === 'invoice.collect' &&
@@ -14287,7 +14292,7 @@ async function runScenarioExecution(
     });
   }
   if (internalHandlerDue && receiptStore !== undefined && ownerSession !== undefined &&
-      scenarioDef?.name === 'invoice.overdue') {
+      scenarioDef?.descriptor.result?.disclosure?.invoiceOverdueDecision!==undefined) {
     const actualCall = call as AdmittedCall;
     const checked = (scenarioDef.descriptor.result?.disclosure as
       { readonly invoiceOverdueDecision?: import('@canlang/state/invocation').InvoiceOverdueDecisionPlan } | undefined)
@@ -17890,10 +17895,11 @@ export async function invokeDueScheduleCanonical(opts: CanonicalDueScheduleOpts)
           // inside this same State.invoke admission. `opts.store` is the
           // admitted store, so the frame/owner session join the same fence;
           // Work terminal effects below join the same commit atomically.
-          business = await runScenarioSeam(privateLoaded, mutationOpts, call, occurrenceIds,
+          if(privateDef.descriptor.result?.disclosure?.retainedGuardedHandler!==undefined)nativeRetainedGuardedCalls.add(call.context);
+          try{business = await runScenarioSeam(privateLoaded, mutationOpts, call, occurrenceIds,
             { effects: due.effects, occurrenceId: due.occurrence.occurrenceId as OccurrenceId,
               observeFramework: effects => stagedFramework.push(...structuredClone(effects.writes ?? [])) },
-            undefined, opts.store);
+            undefined, opts.store);}finally{nativeRetainedGuardedCalls.delete(call.context);}
         } catch (error) {
           if (!isAuthoredRequireFailure(error)) {
             // State receipts business errors. A transient private handler
@@ -19281,8 +19287,8 @@ const boundAuthorityQuerySites = new WeakMap<GeneratedOperationDef, ReadonlyMap<
 /** A source marker is useful only after both checked transports, the report
  * grant and every query site have agreed at the same verified module load. */
 function checkAuthorityQuerySites(raw: unknown, loaded: LoadedCanonicalDescriptors,
-  opts: CanonicalReadOpts, defining: { readonly path: string; readonly sha256: string },
-  ownerPackage: string): ReadonlyMap<string, AuthorityQuerySite> {
+  opts: Pick<CanonicalReadOpts,'operation'|'artifact'>, defining: { readonly path: string; readonly sha256: string },
+  ownerPackage: string, rootKind:'operation'|'handler'='operation'): ReadonlyMap<string, AuthorityQuerySite> {
   const fail = (): never => { throw new loaded.producers.errors('validation',
     'Authority report query census differs from its checked source and model domains.'); };
   const interval = (rawSpan: unknown): { readonly start: number; readonly end: number } => {
@@ -19324,7 +19330,7 @@ function checkAuthorityQuerySites(raw: unknown, loaded: LoadedCanonicalDescripto
       return fail();
     }
     const originCallables = opts.artifact.callables.filter(callable => callable.id === originCallableId &&
-      callable.kind === (chain.length === 0 ? 'operation' : 'pure'));
+      callable.kind === (chain.length === 0 ? rootKind : 'pure'));
     const owningModule = originCallables.length === 1
       ? opts.artifact.modules.find(module => module.path === originCallables[0]!.module) : undefined;
     if (owningModule === undefined || !Array.isArray(owningModule.map?.sources) ||
@@ -23002,7 +23008,7 @@ export async function bindNativeEmailDispatchGuards(input: {
       (def.descriptor.result?.disclosure as
         { readonly invoiceOverdueDecision?: import('@canlang/state/invocation').InvoiceOverdueDecisionPlan } | undefined)
         ?.invoiceOverdueDecision : undefined;
-    if (selected.guard.owner === 'invoice.overdue' &&
+    if (invoiceOverdueDecision!==undefined &&
         (invoiceOverdueDecision?.owner !== 'invoice.overdue' ||
           invoiceOverdueDecision.sendRule.rule !== selected.guard.rule ||
           selected.guard.target !== 'std.EmailV1.send' || selected.guard.binding !== 'invoice.Mail' ||

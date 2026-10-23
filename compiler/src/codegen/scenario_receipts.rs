@@ -2037,11 +2037,6 @@ pub(super) fn collect_native_scenario_receipt_with_feasibility(
             source_context?, item, entry_module, send_guards?,
         );
     }
-    if item.canonical == "invoice.overdue" {
-        return super::invoice_overdue_decisions::collect_overdue_receipt(
-            source_context?, item, entry_module, send_guards?,
-        );
-    }
     if item.canonical == "invoice.collect" {
         return super::invoice_collect_decisions::collect_collect_receipt(
             source_context?, item, entry_module, send_guards?,

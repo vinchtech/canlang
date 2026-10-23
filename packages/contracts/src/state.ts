@@ -187,6 +187,8 @@ export interface ScenarioReceiptQueryObservation {
 }
 
 export interface RetainedGuardedHandlerPlan {
+  /** Original reachable Model reads, sealed with this private execution closure. */
+  readonly queries?: ArtifactOperation['authorityQuerySites'];
   readonly source: ScenarioReceiptSourceOrigin;
   readonly owner: string;
   readonly event: string;
