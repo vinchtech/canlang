@@ -1,0 +1,73 @@
+app ReviseCapacityProbe uses=[rent_reservations]
+package rent_catalog
+ Given
+  export Location {active:bool=true,timezone:timezone}
+  export WeeklyHours in Location {weekday:int min=1 max=7,opens:text="09:00",closes:text="18:00",close_after:int=0 min=0 max=1,fold:enum(earlier,later)=earlier}
+  export ClosedDate in Location {day:date unique,reason:text}
+  export DateHours in Location {day:date unique,opens:text="09:00",closes:text="18:00",close_after:int=0 min=0 max=1,closed:bool=false,fold:enum(earlier,later)=earlier}
+  policy Location read=public
+  policy WeeklyHours read=public
+  policy ClosedDate read=public
+  policy DateHours read=public
+  derive dated_open(location:Location,day:date,from:datetime,until:datetime):bool = any(location.DateHours as hours,hours.day==day and not hours.closed and local_instant(day,hours.opens,location.timezone,fold=hours.fold)<=from and until<=local_instant(add_days(day,hours.close_after),hours.closes,location.timezone,fold=hours.fold)) or (not any(location.DateHours as hours,hours.day==day) and any(location.WeeklyHours as hours,hours.weekday==weekday(day) and local_instant(day,hours.opens,location.timezone,fold=hours.fold)<=from and until<=local_instant(add_days(day,hours.close_after),hours.closes,location.timezone,fold=hours.fold)))
+  export derive is_open(location:Location,from:datetime,until:datetime):bool = location.active and from<until and all(dates(local_date(from,location.timezone),add_days(local_date(until-1ms,location.timezone),1),1000) as day,not any(location.ClosedDate as holiday,holiday.day==day) and not any(location.DateHours as hours,hours.day==day and hours.closed)) and any(dates(add_days(local_date(from,location.timezone),-1),add_days(local_date(until,location.timezone),1),1000) as day,dated_open(location,day,from,until))
+ When
+ Then
+package employee
+ use rent_catalog {Location}
+ Given
+  export Employee {user:user,active:bool=true,operator_wide:bool=false,home:Location,locations:Location[]= []}
+  export derive can_work(person:user,location:Location):bool = any(Employee as e,e.user==person and e.active and active_member(person,team) and (e.operator_wide or e.home==location or location in e.locations))
+  policy Employee read=members
+ When
+ Then
+package rent_reservations
+ use rent_catalog {Location,is_open}
+ use employee {can_work}
+ Given
+  role reservation_manager
+  Resource {location:Location,active:bool=true,capacity:int,pooled:bool=false,timezone:timezone}
+  contract BookingInterval {from:datetime,until:datetime}
+  Booking in Resource {status:enum(held,pending,confirmed,occupied,completed,cancelled),expires:datetime,checked_in:datetime?,checked_out:datetime?,arrival_buffer:duration=0m,departure_buffer:duration=0m,reserved_from:datetime,reserved_until:datetime,quantity:int,intervals:BookingInterval[]}
+  VenueReservation in Resource {from:datetime,until:datetime,quantity:int,expires:datetime,status:enum(held,staged,confirmed,released,expired)=held,previous:VenueReservation?}
+  QuoteHold in Resource {quantity:int,from:datetime,until:datetime,intervals:BookingInterval[],expires:datetime,active:bool=true}
+  Movement in Booking {state:enum(holding,waiting_money,committing,committed,failed),expires:datetime,intervals:BookingInterval[]}
+  Window in Resource {from:datetime,until:datetime,closed:bool=false}
+  Downtime in Resource {from:datetime,until:datetime?,active:bool=true}
+  CapacityRevision in Resource {capacity:int min=1,effective:datetime server=now,reason:text}
+  Conflict in Resource {booking:Booking,downtime:Downtime?,reason:text,resolved:bool=false,resolution:text?}
+  contract ResourceEvidence {active:bool,capacity:int,pooled:bool,timezone:timezone}
+  ResourcePolicy in Resource {effective:datetime server=now,sequence:int,baseline:bool=false,value:ResourceEvidence}
+  unique ResourcePolicy fields=sequence
+  lock ResourcePolicy fields=effective,sequence,baseline,value
+  policy Resource read=reservation_manager and can_work(actor,row.location)
+  policy Booking read=reservation_manager and can_work(actor,row.parent.location)
+  policy VenueReservation read=reservation_manager and can_work(actor,row.parent.location)
+  policy QuoteHold read=reservation_manager and can_work(actor,row.parent.location)
+  policy Movement read=reservation_manager and can_work(actor,row.parent.parent.location)
+  policy Window read=reservation_manager and can_work(actor,row.parent.location)
+  policy Downtime read=reservation_manager and can_work(actor,row.parent.location)
+  policy CapacityRevision read=reservation_manager and can_work(actor,row.parent.location)
+  policy Conflict read=reservation_manager and can_work(actor,row.parent.location)
+  policy ResourcePolicy read=reservation_manager and can_work(actor,row.parent.location)
+  derive busy(b:Booking):bool = b.status in [confirmed,occupied] or (b.status in [held,pending] and now<b.expires) or (b.checked_in!=null and (b.checked_out==null or now<b.checked_out+b.departure_buffer))
+  derive covers(b:Booking,point:datetime):bool = (count(b.intervals)==0 and b.reserved_from<=point and point<b.reserved_until) or any(b.intervals as interval,interval.from<=point and point<interval.until) or (b.checked_in!=null and b.checked_out==null and b.checked_in<=point) or (b.checked_out!=null and b.checked_out<=point and point<b.checked_out+b.departure_buffer)
+  derive venue_busy(venue:VenueReservation):bool = venue.status in [held,staged,confirmed] and (venue.status==confirmed or now<venue.expires)
+  derive venue_covers(venue:VenueReservation,point:datetime):bool = venue.from<=point and point<venue.until and not (venue.previous!=null and venue_busy(venue.previous) and venue.previous.from<=point and point<venue.previous.until)
+  derive quote_covers(hold:QuoteHold,point:datetime):bool = (count(hold.intervals)==0 and hold.from<=point and point<hold.until) or any(hold.intervals as interval,interval.from<=point and point<interval.until)
+  derive free_at(resource:Resource,point:datetime,quantity:int,skip:Booking?,skip_venue:VenueReservation?=null):bool = quantity+sum(resource.Booking as b where b!=skip and busy(b) and covers(b,point) select b.quantity)+sum(resource.VenueReservation as venue where venue!=skip_venue and venue_busy(venue) and venue_covers(venue,point) select venue.quantity)+sum(resource.QuoteHold as hold where hold.active and now<hold.expires and quote_covers(hold,point) select hold.quantity)+sum(Movement as movement where movement.parent.parent==resource and movement_busy(movement) and movement_covers(movement,point) select movement.parent.quantity)<=resource.capacity
+  derive resource_free(resource:Resource,from:datetime,until:datetime,quantity:int,skip:Booking?,skip_venue:VenueReservation?=null):bool = resource.active and is_open(resource.location,from,until) and from<until and quantity<=resource.capacity and any(resource.Window as w,not w.closed and w.from<=from and until<=w.until) and not any(resource.Window as w,w.closed and overlaps(from,until,w.from,w.until)) and not any(resource.Downtime as d,d.active and d.from<until and (d.until==null or from<d.until)) and free_at(resource,from,quantity,skip,skip_venue) and all(resource.Booking as b,b==skip or not busy(b) or ((b.reserved_from<from or until<=b.reserved_from or free_at(resource,b.reserved_from,quantity,skip,skip_venue)) and all(b.intervals as interval,interval.from<from or until<=interval.from or free_at(resource,interval.from,quantity,skip,skip_venue)))) and all(resource.VenueReservation as venue,venue==skip_venue or not venue_busy(venue) or venue.from<from or until<=venue.from or free_at(resource,venue.from,quantity,skip,skip_venue)) and all(resource.QuoteHold as hold,not hold.active or hold.expires<=now or ((count(hold.intervals)==0 and (hold.from<from or until<=hold.from or free_at(resource,hold.from,quantity,skip,skip_venue))) or (count(hold.intervals)>0 and all(hold.intervals as interval,interval.from<from or until<=interval.from or free_at(resource,interval.from,quantity,skip,skip_venue))))) and all(Movement as movement,movement.parent.parent!=resource or not movement_busy(movement) or all(movement.intervals as interval,interval.from-movement.parent.arrival_buffer<from or until<=interval.from-movement.parent.arrival_buffer or free_at(resource,interval.from-movement.parent.arrival_buffer,quantity,skip,skip_venue)))
+  derive movement_busy(movement:Movement):bool = movement.state==committing or (movement.state in [holding,waiting_money] and now<movement.expires)
+  derive movement_covers(movement:Movement,point:datetime):bool = any(movement.intervals as interval,interval.from-movement.parent.arrival_buffer<=point and point<interval.until+movement.parent.departure_buffer) and not (busy(movement.parent) and covers(movement.parent,point))
+  derive resource_evidence(resource:Resource):ResourceEvidence = ResourceEvidence {active=resource.active,capacity=resource.capacity,pooled=resource.pooled,timezone=resource.timezone}
+ When
+  scenario revise_capacity(resource:Resource,capacity:int,reason:text) by=reservation_manager label="Revise pooled capacity"@{nl="Poolcapaciteit herzien"}
+   require can_work(actor,resource.location) and resource.pooled and capacity>0 and trim(reason)!=""
+   do
+    create CapacityRevision {parent=resource,capacity,reason} as revision
+    set resource {capacity}
+    create ResourcePolicy {parent=resource,sequence=count(resource.ResourcePolicy)+1,value=resource_evidence(resource)} as policy_snapshot_1
+    for booking in resource.Booking as b where busy(b) limit=1000
+     if not resource_free(resource,booking.reserved_from,booking.reserved_until,booking.quantity,booking)
+      create Conflict {parent=resource,booking,reason} as conflict
+ Then
