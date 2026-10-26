@@ -7525,6 +7525,12 @@ fn checked_native_value_query_plan(
         if !super::source_let_data::capture_plain_value(ir, &value.ty, 0) {
             return None;
         }
+        let crate::analysis::scenario_disclosure::CheckedQueryValueParent::Admitted {
+            parameter,
+            node: parent_node,
+            model: parent_model,
+            depth: parent_depth,
+        } = value.parent;
         let statement=effects.iter().find(|statement|matches!(statement,IrStmt::Let{span,..}if *span==node_span(value.statement)))?;
         let IrStmt::Let {
             name,
@@ -7578,10 +7584,10 @@ fn checked_native_value_query_plan(
             || actual.source.as_ref()?.result != value.ty
             || actual.select.as_ref()?.span != node_span(value.selected)
             || actual.select_param.as_deref() != Some(alias)
-            || actual.parent.as_ref()?.span != node_span(value.parent)
+            || actual.parent.as_ref()?.span != node_span(parent_node)
             || actual.parent.as_ref()?.ty
                 != (ResolvedType::Record {
-                    symbol: value.parent_model,
+                    symbol: parent_model,
                     stored: true,
                 })
             || actual.where_pred.as_ref().map(|value| value.span) != query.predicate.map(node_span)
@@ -7601,8 +7607,8 @@ fn checked_native_value_query_plan(
             return None;
         }
 
-        let parameter = ir.items.get(value.parameter.0 as usize)?;
-        let origin = if value.parent_depth == 0 {
+        let parameter = ir.items.get(parameter.0 as usize)?;
+        let origin = if parent_depth == 0 {
             if !matches!(&actual.parent.as_ref()?.expr,IrExpr::Name(name)if name==&parameter.name) {
                 return None;
             }
@@ -7615,14 +7621,14 @@ fn checked_native_value_query_plan(
                 .iter()
                 .flat_map(|returned| &returned.dependencies)
                 .find(|dependency| {
-                    dependency.node == value.parent
+                    dependency.node == parent_node
                         && dependency.calls.is_empty()
                         && dependency.query_id.is_none()
                         && dependency.role == DependencyRole::Data
                         && dependency.field_name == "parent"
                         && dependency.ty
                             == (ResolvedType::Record {
-                                symbol: value.parent_model,
+                                symbol: parent_model,
                                 stored: true,
                             })
                 })?;
@@ -7636,11 +7642,7 @@ fn checked_native_value_query_plan(
             model: query.model_name.clone(),
             parent: Some(ReceiptQueryParent {
                 source: transport_source(&query.source, entry)?,
-                model: ir
-                    .items
-                    .get(value.parent_model.0 as usize)?
-                    .canonical
-                    .clone(),
+                model: ir.items.get(parent_model.0 as usize)?.canonical.clone(),
                 origin,
             }),
             order: query

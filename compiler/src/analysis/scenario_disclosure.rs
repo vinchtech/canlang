@@ -559,6 +559,7 @@ pub struct CheckedScenarioSource {
     /// Unhandled query uses still decline the executable scenario independently.
     pub queries: Option<Vec<DisclosureQuery>>,
     pub(crate) query_values: Option<Vec<CheckedQueryValueSource>>,
+    pub(crate) aggregate_loops: Option<Vec<CheckedAggregateLoop>>,
     /// Original transcript invocations and eager row projections, source only.
     pub(crate) transcripts: Option<Vec<CheckedTranscriptSource>>,
     /// Exact original WHERE-bound inline TextMessage selection; no query/File grant.
@@ -566,6 +567,13 @@ pub struct CheckedScenarioSource {
     /// Private owning stored-field/Contract snapshots and two-parent Model
     /// source operands. File declarations here grant no receipt admission.
     pub(crate) stored_contracts: Option<Vec<CheckedStoredContractSchema>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum CheckedQueryValueParent {
+    Admitted {parameter: SymbolId, node: NodeKey, model: SymbolId, depth: u8},
+    Created {node:NodeKey,model:SymbolId,create:NodeKey},
+    Global,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -576,11 +584,18 @@ pub(crate) struct CheckedQueryValueSource {
     pub ty: ResolvedType,
     pub alias: NodeKey,
     pub selected: NodeKey,
-    pub parameter: SymbolId,
-    pub parent: NodeKey,
-    pub parent_model: SymbolId,
-    pub parent_depth: u8,
+    pub parent: CheckedQueryValueParent,
+    pub iteration:Option<NodeKey>,
     pub query: DisclosureQuery,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CheckedAggregateLoop {
+    pub id:String, pub node:NodeKey, pub domain:NodeKey, pub limit:NodeKey,
+    pub maximum:u16, pub item:String, pub parameter:SymbolId,
+    pub parent_model:SymbolId, pub model:SymbolId, pub created:NodeKey,
+    pub condition:NodeKey, pub write:NodeKey, pub order:NodeKey,
+    pub values:Vec<NodeKey>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -4489,6 +4504,7 @@ impl<'a> Closure<'a> {
                 .collect(),
             queries: self.checked_query_sources(scenario),
             query_values: self.checked_query_value_sources(scenario),
+            aggregate_loops: self.checked_aggregate_loop_sources(scenario),
             transcripts: self.checked_transcript_sources(scenario),
             inline_selections: self.checked_inline_selection_sources(scenario),
             stored_contracts: self.checked_stored_contracts(scenario),
@@ -20814,6 +20830,54 @@ impl<'a> Closure<'a> {
         (formal_case(left, right) || formal_case(right, left)).then_some(*predicate)
     }
 
+    /// Original bounded aggregate allocation loops retain their full source
+    /// shape before executable closure admission. This declaration grants no
+    /// row, query, branch answer or permission capability.
+    fn checked_aggregate_loop_sources(&self,scenario:&super::effects::ScenarioData)->Option<Vec<CheckedAggregateLoop>>{
+        let mut output=Vec::new();
+        if scenario.read||scenario.on.is_some()||scenario.cohort.is_some()||scenario.scope_authority{return Some(output);}
+        let Some(ResolvedType::Record{symbol:result,stored:true})=self.types.symbol_results.get(&scenario.scenario)?.as_ref()else{return Some(output);};
+        for (index,effect) in scenario.effects.iter().enumerate(){
+            if effect.verb!=EffectVerb::For{continue;}
+            if effect.cond.is_some()||effect.when.is_some()||!effect.else_effects.is_empty()||!effect.match_arms.is_empty(){continue;}
+            let Some(created)=scenario.effects[..index].iter().rev().find(|effect|effect.verb==EffectVerb::Create)else{continue;};
+            if !matches!(created.target,Some(EffectTarget::Model(model))if model==*result)||created.when.is_some(){continue;}
+            let Some(checked_create)=self.checked_create_source(created,scenario.module)else{continue;};
+            let Some(parent)=checked_create.inputs.iter().find(|input|input.name=="parent")else{continue;};
+            let Some((parameter,parent_model))=self.original_call_model_parameter(parent.value_node,created.node,scenario.module)else{continue;};
+            if !scenario.params.iter().any(|input|input.param==parameter&&input.default.is_none())||self.effects.models.get(result)?.owner!=ModelOwner::ChildOf(parent_model){continue;}
+            let Some(last)=scenario.effects.last()else{continue;};
+            if last.verb!=EffectVerb::Return||!last.value.is_some_and(|value|matches!(self.query_binding(value),Some(Binding::CreateAs{node})if *node==created.node)){continue;}
+            let Some(domain)=effect.domain else{continue;};
+            let Some(query)=self.types.checked_queries.get(&domain)else{continue;};
+            if !query.matches_source(*self.nodes.get(&domain)?,&self.db.get(domain.file)?.text,expression)||query.result!=query.domain_type||query.projection.is_some(){continue;}
+            let [alias,filter,order]=query.clauses.as_slice()else{continue;};
+            let (CheckedQueryClauseKind::As{..},CheckedQueryClauseKind::Where,CheckedQueryClauseKind::Order)=(&alias.kind,&filter.kind,&order.kind)else{continue;};
+            let ([predicate],[ordered])=(filter.expressions.as_slice(),order.expressions.as_slice())else{continue;};
+            let Ok((loop_parameter,model))=self.original_loop_member_root(query.domain,effect.node,scenario.module)else{continue;};
+            if loop_parameter!=parameter||self.bounded_item_condition(*predicate,model,alias.node,true).is_none(){continue;}
+            let Some((receiver,field))=self.count_member(*ordered)else{continue;};
+            if field!="created"||self.model_has_field(model,"created")||!matches!(self.query_binding(receiver),Some(Binding::QueryAlias{node})if *node==alias.node){continue;}
+            let Some(limit)=effect.limit else{continue;};
+            let Some(maximum)=self.db.get(limit.file).and_then(|source|source.text.get(limit.start as usize..limit.end as usize)).and_then(|text|text.trim().parse::<u16>().ok()).filter(|value|(1..=1000).contains(value))else{continue;};
+            if self.nodes.get(&limit)?.kind!=SyntaxKind::Literal||self.types.node_types.get(&limit)!=Some(&ResolvedType::Scalar(Scalar::Int)){continue;}
+            let Some((conditional,values))=effect.then_effects.split_last()else{continue;};
+            if values.is_empty()||values.len()>=200||values.iter().any(|value|value.verb!=EffectVerb::Let||value.value.is_none()||value.binding.is_none()||self.types.node_types.get(&value.value.unwrap())!=Some(&ResolvedType::Scalar(Scalar::Money))){continue;}
+            let [write]=conditional.then_effects.as_slice()else{continue;};
+            if conditional.verb!=EffectVerb::If||conditional.when.is_some()||!conditional.else_effects.is_empty()||!conditional.match_arms.is_empty()||write.verb!=EffectVerb::Create||write.when.is_some(){continue;}
+            let Some(condition)=conditional.cond else{continue;};
+            if self.types.node_types.get(&condition)!=Some(&ResolvedType::Scalar(Scalar::Bool)){continue;}
+            let Some(child)=self.checked_create_source(write,scenario.module)else{continue;};
+            let Some(parent)=child.inputs.iter().find(|input|input.name=="parent")else{continue;};
+            if self.effects.models.get(&child.model)?.owner!=ModelOwner::ChildOf(*result)||!matches!(self.query_binding(parent.value_node),Some(Binding::CreateAs{node})if *node==created.node){continue;}
+            if !child.inputs.iter().any(|input|input.ty==(ResolvedType::Record{symbol:model,stored:true})&&matches!(self.query_binding(input.value_node),Some(Binding::ForItem{node})if *node==effect.node)){continue;}
+            let id=self.opaque("aggregate-loop",effect.node,"").ok()?;
+            output.push(CheckedAggregateLoop{id,node:effect.node,domain,limit,maximum,item:effect.item.clone()?,parameter,parent_model,model,created:created.node,condition,write:write.node,order:*ordered,values:values.iter().map(|value|value.node).collect()});
+            if output.len()>200{return None;}
+        }
+        Some(output)
+    }
+
     /// The initial selection producer has no effects and never yields a Model,
     /// identity, File or opaque carrier. Its native query still owns the domain,
     /// candidate controls and every selected DATA observation.
@@ -20858,16 +20922,28 @@ impl<'a> Closure<'a> {
             return Some(Vec::new());
         }
         let mut output = Vec::new();
+        let aggregates=self.checked_aggregate_loop_sources(scenario)?;
+        let mut candidates=Vec::new();
         for statement in &scenario.effects {
-            if statement.verb == EffectVerb::Require {
-                continue;
-            }
-            if statement.verb != EffectVerb::Let {
-                break;
-            }
-            let Some(value) = statement.value.and_then(|value| self.query_group(value)) else {
-                continue;
-            };
+            if statement.verb==EffectVerb::Require{continue;}
+            if statement.verb!=EffectVerb::Let{break;}
+            candidates.push((statement,None));
+        }
+        for aggregate in &aggregates{
+            let owner=scenario.effects.iter().find(|effect|effect.node==aggregate.node)?;
+            candidates.extend(owner.then_effects.iter().filter(|effect|aggregate.values.contains(&effect.node)).map(|effect|(effect,Some(aggregate))));
+        }
+        for (statement,aggregate) in candidates {
+            let Some(expression_node)=statement.value else{continue;};
+            let value=if aggregate.is_some(){
+                let queries=self.types.checked_queries.keys().filter(|node|node.file==expression_node.file&&node.start>=expression_node.start&&node.end<=expression_node.end).copied().collect::<Vec<_>>();
+                let [query]=queries.as_slice()else{continue;};
+                if !self.types.selected_calls.iter().any(|(node,call)|node.file==expression_node.file&&node.start>=expression_node.start&&node.end<=expression_node.end
+                    &&matches!(&call.target,SelectedCallTarget::Builtin{id,..}if id=="sum")&&call.slots.as_slice()==[Some(0),Some(1)]&&call.arguments.len()==2
+                    &&self.query_group(call.arguments[0])==Some(*query)&&self.types.node_types.get(&call.arguments[1])==Some(&ResolvedType::Scalar(Scalar::Currency))
+                    &&self.types.node_types.get(node)==Some(&ResolvedType::Scalar(Scalar::Money))){continue;}
+                *query
+            }else{let Some(value)=self.query_group(expression_node)else{continue;};value};
             let Some(query) = self.types.checked_queries.get(&value) else {
                 continue;
             };
@@ -20886,37 +20962,18 @@ impl<'a> Closure<'a> {
             else {
                 continue;
             };
-            let Some((parent, name)) = self.count_member(query.domain) else {
-                continue;
-            };
             let model_symbol = self.resolve.symbols.get(model.0 as usize)?;
-            let ModelOwner::ChildOf(parent_model) = self.effects.models.get(model)?.owner else {
-                continue;
-            };
-            if name != model_symbol.name
-                || self.model_has_field(parent_model, name)
-                || self.types.node_types.get(&parent)
-                    != Some(&ResolvedType::Record {
-                        symbol: parent_model,
-                        stored: true,
-                    })
-            {
-                continue;
-            }
-            let Some((parameter, depth)) = scenario
-                .params
-                .iter()
-                .filter(|parameter| parameter.default.is_none())
-                .find_map(|parameter| {
-                    self.checked_call_parent_path(parent, parameter.param, 0)
-                        .filter(|(model, _)| *model == parent_model)
-                        .map(|(_, depth)| (parameter.param, depth))
-                })
-            else {
-                continue;
-            };
-            if depth > 2
-                || !query.matches_source(
+            let parent_scope=if let Some((parent,name))=self.count_member(query.domain){
+                let ModelOwner::ChildOf(parent_model)=self.effects.models.get(model)?.owner else{continue;};
+                if name!=model_symbol.name||self.model_has_field(parent_model,name)||self.types.node_types.get(&parent)!=Some(&ResolvedType::Record{symbol:parent_model,stored:true}){continue;}
+                if let Some((parameter,depth))=scenario.params.iter().filter(|parameter|parameter.default.is_none()).find_map(|parameter|self.checked_call_parent_path(parent,parameter.param,0).filter(|(model,_)|*model==parent_model).map(|(_,depth)|(parameter.param,depth))){
+                    if depth>2{continue;}CheckedQueryValueParent::Admitted{parameter,node:parent,model:parent_model,depth}
+                }else if let Some(aggregate)=aggregate{
+                    if !matches!(self.query_binding(parent),Some(Binding::CreateAs{node})if *node==aggregate.created){continue;}
+                    CheckedQueryValueParent::Created{node:parent,model:parent_model,create:aggregate.created}
+                }else{continue;}
+            }else if aggregate.is_some()&&matches!(self.query_binding(query.domain),Some(Binding::Symbol(id))if id==model){CheckedQueryValueParent::Global}else{continue;};
+            if !query.matches_source(
                     self.nodes.get(&value)?,
                     &self.db.get(value.file)?.text,
                     expression,
@@ -20994,6 +21051,15 @@ impl<'a> Closure<'a> {
             {
                 continue;
             }
+            if let Some(aggregate)=aggregate{
+                if !order.is_empty()||self.types.node_types.get(&selected)!=Some(&ResolvedType::Scalar(Scalar::Money)){continue;}
+                if matches!(parent_scope,CheckedQueryValueParent::Global){
+                    let Some(predicate)=predicate else{continue;};let Some((left,right))=self.query_binary(predicate,"==")else{continue;};
+                    let exact=|field:NodeKey,item:NodeKey|self.query_member(field,alias.node,*model).is_some_and(|field|self.types.symbol_types.get(&field)==Some(&ResolvedType::Record{symbol:aggregate.model,stored:true}))
+                        &&matches!(self.query_binding(item),Some(Binding::ForItem{node})if *node==aggregate.node);
+                    if !exact(left,right)&&!exact(right,left){continue;}
+                }else if predicate.is_some(){continue;}
+            }
             if let Some(projection) = &query.projection {
                 let ResolvedType::Array { element, .. } = &query.result else {
                     continue;
@@ -21062,6 +21128,7 @@ impl<'a> Closure<'a> {
                         let ty = self.types.symbol_types.get(&field)?;
                         if !primitive_type(ty)
                             && !matches!(ty,ResolvedType::Enum{cases,..}if !cases.is_empty())
+                            && !(role==DependencyRole::Control&&aggregate.is_some_and(|aggregate|*ty==(ResolvedType::Record{symbol:aggregate.model,stored:true})))
                         {
                             valid = false;
                             break;
@@ -21151,10 +21218,8 @@ impl<'a> Closure<'a> {
                 ty: query.result.clone(),
                 alias: alias.node,
                 selected,
-                parameter,
-                parent,
-                parent_model,
-                parent_depth: depth,
+                parent:parent_scope,
+                iteration:aggregate.map(|aggregate|aggregate.node),
                 query: DisclosureQuery {
                     id,
                     source,
@@ -21164,7 +21229,7 @@ impl<'a> Closure<'a> {
                     model_name: model_symbol.canonical.clone(),
                     alias: Some(alias.node),
                     predicate,
-                    inputs: vec![(parent, parameter)],
+                    inputs: match parent_scope {CheckedQueryValueParent::Admitted{parameter,node,..}=>vec![(node,parameter)],_=>Vec::new()},
                     dependencies,
                     order,
                     limit: None,
@@ -21193,8 +21258,6 @@ impl<'a> Closure<'a> {
     ) -> Option<Result<Vec<ValuePath>, DisclosureDecline>> {
         if !calls.is_empty()
             || self.authorization
-            || self.statement_depth != 1
-            || self.loop_node.is_some()
         {
             return None;
         }
@@ -21213,6 +21276,7 @@ impl<'a> Closure<'a> {
                     .into_iter()
                     .find(|value| value.value == key)
             })?;
+        if match fact.iteration {None=>self.statement_depth!=1||self.loop_node.is_some(),Some(node)=>self.loop_node!=Some(node)||self.statement_depth!=2}{return None;}
         Some((|| {
             let mut local = env.clone();
             local.insert(
@@ -21222,10 +21286,15 @@ impl<'a> Closure<'a> {
                     ..ValuePath::default()
                 },
             );
-            let mut parent = self.expr(fact.parent, module, env, calls)?;
-            if parent.len() != 1 || parent[0].record != Some(fact.parent_model) {
-                return Err(self.fail(key, "Values query lost its original admitted parent"));
-            }
+            let mut parent=match fact.parent{
+                CheckedQueryValueParent::Admitted{node,model,..}|CheckedQueryValueParent::Created{node,model,..}=>{
+                    let mut values=self.expr(node,module,env,calls)?;
+                    if values.len()!=1||values[0].record!=Some(model){return Err(self.fail(key,"Values query lost its original source-owned parent"));}
+                    if matches!(fact.parent,CheckedQueryValueParent::Created{..}){values[0].model_result=None;values[0].members=None;values[0].schema=None;}
+                    values
+                },
+                CheckedQueryValueParent::Global=>vec![ValuePath::default()],
+            };
             let mut selected = self.expr(fact.selected, module, &local, calls)?;
             if selected.len() != 1 {
                 return Err(self.fail(
@@ -21250,11 +21319,11 @@ impl<'a> Closure<'a> {
                 value.members = None;
                 value.schema = None;
                 value.source_values.push(fact.statement);
-                value.decisions.push(DisclosureDecision {
+                if fact.iteration.is_none(){value.decisions.push(DisclosureDecision {
                     node: fact.value,
                     calls: Vec::new(),
                     choice: DisclosureChoice::Then,
-                });
+                });}
                 value.influences.extend(fact.query.influences.clone());
                 value.contract_value = None;
             }
@@ -21269,7 +21338,7 @@ impl<'a> Closure<'a> {
                 ..ValuePath::default()
             };
             empty.record = None;
-            selected.push(empty);
+            if fact.iteration.is_none(){selected.push(empty);}
             parent[0].record = None;
             parent[0].reference = None;
             parent[0].reference_origin = None;
@@ -27897,6 +27966,16 @@ impl<'a> Closure<'a> {
                             value
                         })
                         .collect());
+                }
+
+                if id=="sum"&&calls.is_empty()&&self.loop_node.is_some()
+                    &&selected.slots.as_slice()==[Some(0),Some(1)]&&selected.arguments.len()==2
+                    &&self.types.node_types.get(&key)==Some(&ResolvedType::Scalar(Scalar::Money))
+                    &&self.types.node_types.get(&selected.arguments[1])==Some(&ResolvedType::Scalar(Scalar::Currency))
+                    &&self.query_group(selected.arguments[0]).is_some_and(|query|self.effects.scenarios.values().filter(|scenario|scenario.module==module).any(|scenario|
+                        self.checked_query_value_sources(scenario).is_some_and(|values|values.iter().any(|value|value.value==query&&value.iteration==self.loop_node))))
+                    &&argument_paths.iter().all(|(value,_)|!value.source_values.is_empty()&&value.record.is_none()&&value.reference.is_none()&&value.model_result.is_none()){
+                    return Ok(argument_paths.into_iter().map(|(mut value,_)|{value.members=None;value.schema=None;value}).collect());
                 }
 
                 if id == "first"

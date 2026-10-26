@@ -9625,6 +9625,10 @@ async function resolveQueryParent(call: AdmittedCall, store: StoragePort, owner:
     } else {
       return invalid('query parent requires its exact admitted versioned reference.');
     }
+  } else if(parent.origin.kind==='created-reference'){
+    const profile=parent.origin.created,captured=sourceCreatedRootCaptures.get(owner)?.get(profile.id);
+    if(captured===undefined||stableStringify(captured.profile)!==stableStringify(profile)||captured.profile.model!==parent.model||captured.profile.stage>=execution.stage||sourceCreatedRootProducers.get(call.def as GeneratedOperationDef)?.get(profile.id)!==captured.profile)return invalid('query parent requires its genuine earlier original created row.');
+    id=captured.row.id;original=captured.row;
   } else {
     const dependencyId = parent.origin.dependencyId;
     const observations = state.observations.filter(observation => observation.dependencyId === dependencyId);
