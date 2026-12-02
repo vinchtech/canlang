@@ -1,5 +1,7 @@
 # CanLang logo previews
 
+> **Superseded 2026-12-02.** The production mark is now the offset-plate chevron in `../logo.svg`, built on the same 128-unit grid and `#df001b` red as the Soda OS and Factory marks. The renders and verification records below document the previous mark and are kept as history; regenerate the file icons with `bun run generate:icons`, and the 512px extension icon (`../icon.png`) and 1254px master (`../icon-dark.png`) were re-rendered from the new `logo.svg`.
+
 Vectorization reviewed on 2026-10-05. These renders and verification records accompany the production assets in the parent directory and are excluded from the extension package.
 
 | Asset | Purpose |
