@@ -66,7 +66,7 @@ Place `desc=` after the field's initializer/modifiers/default and before any `la
 
 `#= messages.task_help` reuses a static, zero-parameter message declaration; replace that path with an actual visible message. There is no space between `#` and `=`. It must be the sole description line for that declaration. `# = text` is ordinary prose. Inline `desc=` can likewise reference a static message path. See [messages and localization](../07-Build-interfaces/06-localization.md) for message definitions and variants.
 
-A description can end with a contiguous `@{...}` translation suffix on its final prose line. Those variants describe the entire joined description. Literal prose is not string interpolation; the [grammar](https://github.com/veighnsche/canlang/blob/main/docs/specification/GRAMMAR.md#descriptions-and-comments) specifies escaping and the retained legacy description spelling.
+A description can end with a contiguous `@{...}` translation suffix on its final prose line. Those variants describe the entire joined description. Literal prose is not string interpolation; the [grammar](https://github.com/vinchtech/canlang/blob/main/docs/specification/GRAMMAR.md#descriptions-and-comments) specifies escaping and the retained legacy description spelling.
 
 ## Distinguish schemas, values and strings
 

@@ -6,7 +6,7 @@ Identify the exact installed owner snapshot, declare stored-data transformations
 
 Model evolution must identify the exact predecessor and the intended transformation. Renames, drops and value maps are explicit because a rename cannot safely be inferred from similar names, and dropping a field can destroy information. New required fields need a deterministic value for existing rows or an explicitly staged transition that remains valid for old and new data.
 
-Use the migration forms defined by the current language grammar and the app's installed schema history. Do not invent automatic rename detection or assume a new default retroactively populates stored rows. The exact syntax is owned by the [grammar](https://github.com/veighnsche/canlang/blob/main/docs/specification/GRAMMAR.md) and language design; this page focuses on the release procedure and data guarantees.
+Use the migration forms defined by the current language grammar and the app's installed schema history. Do not invent automatic rename detection or assume a new default retroactively populates stored rows. The exact syntax is owned by the [grammar](https://github.com/vinchtech/canlang/blob/main/docs/specification/GRAMMAR.md) and language design; this page focuses on the release procedure and data guarantees.
 
 For this illustration, the predecessor must contain `Todo {label:text trim max=200,done:bool=false,legacy:text?}` under the same logical owner. The following source excerpt shows a pinned predecessor, explicit field rename, row backfill and field drop. Replace the placeholder with the compiler-recorded snapshot ID for the actual installed owner; the placeholder itself must fail validation.
 
@@ -44,7 +44,7 @@ The migration must be based on the exact predecessor expected by the selected en
 
 ## Coordinate the release
 
-Schema conversion and code generation are separate: generated code does not migrate deployed rows. Review the compatibility result with the app release, ensure pending old-version work is handled under [upgrades and recovery](04-upgrades-and-recovery.md), and activate only after the validated migration and runtime are ready as one release process. The exact source syntax remains owned by the [grammar](https://github.com/veighnsche/canlang/blob/main/docs/specification/GRAMMAR.md) and language design.
+Schema conversion and code generation are separate: generated code does not migrate deployed rows. Review the compatibility result with the app release, ensure pending old-version work is handled under [upgrades and recovery](04-upgrades-and-recovery.md), and activate only after the validated migration and runtime are ready as one release process. The exact source syntax remains owned by the [grammar](https://github.com/vinchtech/canlang/blob/main/docs/specification/GRAMMAR.md) and language design.
 
 ## Use the right identity for each step
 

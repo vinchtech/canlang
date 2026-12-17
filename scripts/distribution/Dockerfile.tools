@@ -6,7 +6,7 @@ RUN apt-get update \
 
 ARG VERSION
 ARG REVISION
-LABEL org.opencontainers.image.source="https://github.com/veighnsche/canlang" \
+LABEL org.opencontainers.image.source="https://github.com/vinchtech/canlang" \
       org.opencontainers.image.title="Canlang offline tools" \
       org.opencontainers.image.version="$VERSION" \
       org.opencontainers.image.revision="$REVISION" \

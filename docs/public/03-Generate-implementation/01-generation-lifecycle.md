@@ -15,7 +15,7 @@ The supplied project's browser checks also use Git, Node.js 22 or newer, Bun and
 Clone the example repository into a new directory. Install its JavaScript dependencies and the browser used by its acceptance journey, then enter the app folder:
 
 ```sh
-git clone https://github.com/veighnsche/canlang.git can-generation
+git clone https://github.com/vinchtech/canlang.git can-generation
 cd can-generation
 bun install --frozen-lockfile
 bunx playwright install chromium
@@ -32,7 +32,7 @@ If you already have this checkout, use its existing `tests/fixtures/prompt-pipel
 | `playwright.config.ts` and `playwright/` | The application's browser acceptance journey |
 | `.can/gen/` | Ignored local work, attempts, leases and validation reports |
 
-Open [the complete source](https://github.com/veighnsche/canlang/blob/main/tests/fixtures/prompt-pipeline/PromptStudio.can) in your editor. Run subsequent commands from this app folder. Record its absolute path with `pwd`; later JSON requests use that path as `root`.
+Open [the complete source](https://github.com/vinchtech/canlang/blob/main/tests/fixtures/prompt-pipeline/PromptStudio.can) in your editor. Run subsequent commands from this app folder. Record its absolute path with `pwd`; later JSON requests use that path as `root`.
 
 ## What is generated
 

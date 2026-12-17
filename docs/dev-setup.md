@@ -22,7 +22,7 @@ Use the workspace commands below for local development. [Build scheduling](imple
 ## Build, check, test
 
 ```sh
-git clone --recurse-submodules https://github.com/veighnsche/canlang.git
+git clone --recurse-submodules https://github.com/vinchtech/canlang.git
 cd canlang
 bun install --frozen-lockfile
 bun run build

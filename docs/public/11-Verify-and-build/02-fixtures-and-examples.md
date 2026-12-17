@@ -10,7 +10,7 @@ For complete applications to read or adapt, use the [example progression](../01-
 
 A table example supplies common inputs and fixture dependencies, then lists rows with values and either expected observations or an exact expected error. The runner provisions the selected row's dependency closure, evaluates its input values against the seeded baseline, invokes the operation, and compares observations afterward. When multiple selector fields change together, they represent one simultaneous override; do not rely on an order between cells.
 
-The [ExpenseFlow example](https://github.com/veighnsche/canlang/blob/main/examples/ExpenseFlow.can) shows source-owned fixture and table syntax in a complete application context:
+The [ExpenseFlow example](https://github.com/vinchtech/canlang/blob/main/examples/ExpenseFlow.can) shows source-owned fixture and table syntax in a complete application context:
 
 ```can
 fixture pending=Expense {purpose="Travel",amount=money(25,"EUR"),submitted_by=other,status=submitted}

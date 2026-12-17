@@ -2,7 +2,7 @@
 
 Look up application declarations, dollar prompts, named style reuse and operation syntax. Find where each form belongs, what it generates, and which implementation files ordinary builds consume.
 
-The [normative grammar](https://github.com/veighnsche/canlang/blob/main/docs/specification/GRAMMAR.md) owns complete productions and contextual boundaries. The forms below summarize those rules; fragments need their stated enclosing sections and referenced declarations.
+The [normative grammar](https://github.com/vinchtech/canlang/blob/main/docs/specification/GRAMMAR.md) owns complete productions and contextual boundaries. The forms below summarize those rules; fragments need their stated enclosing sections and referenced declarations.
 
 ## Declaration and statement lookup
 

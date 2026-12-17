@@ -59,7 +59,7 @@ folder, a document-only server inherits the editor process's working directory.
 
 ## Install
 
-1. Get the extension's `.vsix` file. The [release workflow](https://github.com/veighnsche/canlang/actions/workflows/release.yml) produces an `editor-bundle` artifact containing `canlang-vscode.vsix`; download and extract it from a successful run. If you already have a locally built VSIX, use that file.
+1. Get the extension's `.vsix` file. The [release workflow](https://github.com/vinchtech/canlang/actions/workflows/release.yml) produces an `editor-bundle` artifact containing `canlang-vscode.vsix`; download and extract it from a successful run. If you already have a locally built VSIX, use that file.
 2. Open the Extensions view in VS Code or Cursor, open its **…** menu, and choose **Install from VSIX…**. Select the file.
 3. Run **Developer: Reload Window** from the Command Palette, then open a `.can` file.
 
@@ -79,7 +79,7 @@ If you only want syntax highlighting, use a package whose name ends in `-syntax.
 
 ## Set up language tools
 
-Install the `can` compiler using the [installation guide](https://github.com/veighnsche/canlang/blob/main/docs/install.md). The extension looks for `can` on your editor's `PATH` and starts the language server when you open a `.can` file.
+Install the `can` compiler using the [installation guide](https://github.com/vinchtech/canlang/blob/main/docs/install.md). The extension looks for `can` on your editor's `PATH` and starts the language server when you open a `.can` file.
 
 If the compiler is installed elsewhere, set **Can: Server Path** in Settings to the full path of the executable. For example, in `settings.json`:
 
@@ -108,4 +108,4 @@ Changing either setting restarts the language server. You can also run **Can: Re
 
 **Colors or icons differ from the examples you have seen.** Highlighting follows your editor theme. File-icon themes can override the Can icon; the built-in Seti theme displays it.
 
-The extension follows the current Canlang draft syntax. Highlighting alone does not check a program; compiler diagnostics provide validation. See the [language grammar](https://github.com/veighnsche/canlang/blob/main/docs/specification/GRAMMAR.md) and [example applications](https://github.com/veighnsche/canlang/tree/main/examples) for source examples.
+The extension follows the current Canlang draft syntax. Highlighting alone does not check a program; compiler diagnostics provide validation. See the [language grammar](https://github.com/vinchtech/canlang/blob/main/docs/specification/GRAMMAR.md) and [example applications](https://github.com/vinchtech/canlang/tree/main/examples) for source examples.

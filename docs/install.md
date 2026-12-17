@@ -15,7 +15,7 @@ Run the same installation command on either supported platform:
 curl -fsSL https://sodaos.dev/CanLang/install.sh | bash
 ```
 
-The public website serves the byte-identical installer from the qualified [v0.1.1 release](https://github.com/veighnsche/canlang/releases/tag/v0.1.1). It detects macOS Apple Silicon or Linux x86-64 with glibc, resolves one release version, and downloads the matching archive and SHA-256 checksum from that tag. The v0.1.1 Linux bundle requires glibc 2.39 or newer.
+The public website serves the byte-identical installer from the qualified [v0.1.1 release](https://github.com/vinchtech/canlang/releases/tag/v0.1.1). It detects macOS Apple Silicon or Linux x86-64 with glibc, resolves one release version, and downloads the matching archive and SHA-256 checksum from that tag. The v0.1.1 Linux bundle requires glibc 2.39 or newer.
 
 The installer configures your shell PATH. Open a new terminal, then run `can --version`. Write and run applications in your own folder; no source checkout, catalog build or runtime overrides are required. Follow the [first application tutorial](public/01-Get-started/05-first-app.md) and [local development guide](public/01-Get-started/06-local-development.md). The script supports pinned versions with `bash -s -- --version VERSION` after
 the pipe. See the [website agent handoff](implementation/lean-install/website-handoff.md)
@@ -23,8 +23,8 @@ for the exact source, publication gates and copy-ready deployment prompt.
 
 ### Published standalone v0.1.1 — 2026-10-15
 
-Tag `v0.1.1` pins commit `97bb83d925ffb7cb5cfb95494b3fd60626337caa`. [Preflight](https://github.com/veighnsche/canlang/actions/runs/38799215069) and
-[the tagged release workflow](https://github.com/veighnsche/canlang/actions/runs/38800630072) pass. All nine tagged jobs succeed:
+Tag `v0.1.1` pins commit `97bb83d925ffb7cb5cfb95494b3fd60626337caa`. [Preflight](https://github.com/vinchtech/canlang/actions/runs/38799215069) and
+[the tagged release workflow](https://github.com/vinchtech/canlang/actions/runs/38800630072) pass. All nine tagged jobs succeed:
 both native compiler builds, library packing, editor assembly, both standalone
 qualifications, draft publication and both public streamed-install checks. Publication retains all seven existing assets, including the two separately
 optional browser-tool sidecars; `v0.1.0` is preserved unchanged.
@@ -40,9 +40,9 @@ or newer; other distributions and older hosts are not newly qualified. The core 
 
 The workflow verifies all five public core URLs on both hosts:
 
-- [install.sh](https://github.com/veighnsche/canlang/releases/download/v0.1.1/install.sh)
-- [macOS archive](https://github.com/veighnsche/canlang/releases/download/v0.1.1/can-0.1.1-darwin-arm64.tar.gz) and [SHA-256](https://github.com/veighnsche/canlang/releases/download/v0.1.1/can-0.1.1-darwin-arm64.tar.gz.sha256)
-- [Linux archive](https://github.com/veighnsche/canlang/releases/download/v0.1.1/can-0.1.1-linux-x64.tar.gz) and [SHA-256](https://github.com/veighnsche/canlang/releases/download/v0.1.1/can-0.1.1-linux-x64.tar.gz.sha256)
+- [install.sh](https://github.com/vinchtech/canlang/releases/download/v0.1.1/install.sh)
+- [macOS archive](https://github.com/vinchtech/canlang/releases/download/v0.1.1/can-0.1.1-darwin-arm64.tar.gz) and [SHA-256](https://github.com/vinchtech/canlang/releases/download/v0.1.1/can-0.1.1-darwin-arm64.tar.gz.sha256)
+- [Linux archive](https://github.com/vinchtech/canlang/releases/download/v0.1.1/can-0.1.1-linux-x64.tar.gz) and [SHA-256](https://github.com/vinchtech/canlang/releases/download/v0.1.1/can-0.1.1-linux-x64.tar.gz.sha256)
 
 Each host streams the pinned public installer into Bash with no version override,
 so default resolution selects the one latest tag `v0.1.1`, then fetches its own
@@ -168,7 +168,7 @@ This advanced route omits the full application runtime. Use the single-command s
 Needs Rust 1.99+ (see `compiler/Cargo.toml` `rust-version`):
 
 ```
-git clone https://github.com/veighnsche/canlang.git
+git clone https://github.com/vinchtech/canlang.git
 cd canlang/compiler
 cargo build --release --locked
 install -m 755 target/release/can ~/.local/bin/can
@@ -236,8 +236,8 @@ error, never silent output. The standard standalone installation already supplie
 ## Environment
 
 The Linux x86_64 offline tools are also published as
-`ghcr.io/veighnsche/canlang:latest` and a matching release tag. For example,
-`docker run --rm ghcr.io/veighnsche/canlang:v0.1.3 --version` runs the bundled CLI.
+`ghcr.io/vinchtech/canlang:latest` and a matching release tag. For example,
+`docker run --rm ghcr.io/vinchtech/canlang:v0.1.3 --version` runs the bundled CLI.
 Mount a project at `/workspace` to use compiler commands. The image contains the
 same offline archive and runtime published with the GitHub release.
 

@@ -5,14 +5,14 @@ and GitHub release assets; the website owns the static public entry point.
 
 ## Published handoff — 2026-10-15
 
-Exact published tag: [`v0.1.1`](https://github.com/veighnsche/canlang/releases/tag/v0.1.1),
-commit `97bb83d925ffb7cb5cfb95494b3fd60626337caa`. [Release workflow](https://github.com/veighnsche/canlang/actions/runs/38800630072): all nine jobs pass, including 21 native qualification
+Exact published tag: [`v0.1.1`](https://github.com/vinchtech/canlang/releases/tag/v0.1.1),
+commit `97bb83d925ffb7cb5cfb95494b3fd60626337caa`. [Release workflow](https://github.com/vinchtech/canlang/actions/runs/38800630072): all nine jobs pass, including 21 native qualification
 checks per platform and public streamed installs on macOS arm64 and Linux x64. All five public core asset URLs pass; browser development tools remain separate
 optional sidecars. The bundled runtime is preserved. `v0.1.0` is unchanged.
 
 Copy this exact published installer, preserving its bytes:
 
-[https://github.com/veighnsche/canlang/releases/download/v0.1.1/install.sh](https://github.com/veighnsche/canlang/releases/download/v0.1.1/install.sh)
+[https://github.com/vinchtech/canlang/releases/download/v0.1.1/install.sh](https://github.com/vinchtech/canlang/releases/download/v0.1.1/install.sh)
 
 The published script matches tagged `scripts/install.sh` byte for byte and passes
 `bash -n`. The website URL still returns HTTP 404. The website owner must copy this
@@ -27,9 +27,9 @@ Public command after deployment:
 curl -fsSL https://sodaos.dev/CanLang/install.sh | bash
 ```
 
-Canonical file: `scripts/install.sh` in `veighnsche/canlang`. Release page: https://github.com/veighnsche/canlang/releases
+Canonical file: `scripts/install.sh` in `veighnsche/canlang`. Release page: https://github.com/vinchtech/canlang/releases
 Moving latest installer asset (the pinned URL above is the website handoff):
-https://github.com/veighnsche/canlang/releases/latest/download/install.sh
+https://github.com/vinchtech/canlang/releases/latest/download/install.sh
 
 Each release publishes these core assets (`VERSION` excludes the `v` tag prefix):
 
@@ -39,7 +39,7 @@ Each release publishes these core assets (`VERSION` excludes the `v` tag prefix)
 - `can-browser-development-tools-VERSION.tar.gz` and its `.sha256` (separate opt-in tooling)
 
 Downloads come directly from
-`https://github.com/veighnsche/canlang/releases/download/vVERSION/ASSET`. The website does not mirror the 86 MiB bundle or serve a dependency installer. The core contains its own runtime; Chrome/Playwright remain separately opt-in.
+`https://github.com/vinchtech/canlang/releases/download/vVERSION/ASSET`. The website does not mirror the 86 MiB bundle or serve a dependency installer. The core contains its own runtime; Chrome/Playwright remain separately opt-in.
 
 The published `v0.1.1` release contains all seven assets. The older `v0.1.0`
 release remains unchanged; use the pinned `v0.1.1` installer above for this
@@ -54,7 +54,7 @@ Serve the exact case-sensitive route:
   https://sodaos.dev/CanLang/install.sh
 
 The CanLang repository owns the installer and binary releases:
-  https://github.com/veighnsche/canlang/releases
+  https://github.com/vinchtech/canlang/releases
 
 Use published tag v0.1.1. Before deploying, confirm it contains all seven assets:
   install.sh
@@ -68,7 +68,7 @@ VERSION is the release tag without its leading v. If any asset is absent, report
 that release publication is still pending; do not advertise a working install.
 
 Obtain the installer from:
-  https://github.com/veighnsche/canlang/releases/download/v0.1.1/install.sh
+  https://github.com/vinchtech/canlang/releases/download/v0.1.1/install.sh
 Copy it into the website's static/public files. Preserve the file bytes.
 Do not rewrite the installer or include binary bundles in the website repository.
 

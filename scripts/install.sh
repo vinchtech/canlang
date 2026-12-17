@@ -19,7 +19,7 @@ Supports macOS arm64 and Linux x64 (glibc). No language runtime is required.
 EOF
 }
 version= archive= checksum=
-base_url=https://github.com/veighnsche/canlang/releases/download
+base_url=https://github.com/vinchtech/canlang/releases/download
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --version|--archive|--checksum|--base-url)
@@ -57,8 +57,8 @@ else
   command -v curl >/dev/null 2>&1 || fail 'required command missing: curl'
   case "$base_url" in https://*) ;; *) fail '--base-url must use HTTPS' ;; esac
   if [ -z "$version" ]; then
-    [ "$base_url" = https://github.com/veighnsche/canlang/releases/download ] || fail '--base-url requires --version'
-    latest=$(curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --output /dev/null --write-out '%{url_effective}' https://github.com/veighnsche/canlang/releases/latest) || fail 'could not resolve latest release; use --version'
+    [ "$base_url" = https://github.com/vinchtech/canlang/releases/download ] || fail '--base-url requires --version'
+    latest=$(curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --output /dev/null --write-out '%{url_effective}' https://github.com/vinchtech/canlang/releases/latest) || fail 'could not resolve latest release; use --version'
     version=${latest##*/}
     case "$version" in v*) version=${version#v} ;; *) fail 'latest release did not resolve to a version tag; use --version' ;; esac
   fi

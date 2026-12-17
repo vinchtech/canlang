@@ -40,7 +40,7 @@ Use one small application to learn the relationship between `Given`, `When` and 
 | --- | --- | --- |
 | Create and manage tasks | [First app](05-first-app.md): complete `Tasks` source | A stored `Todo`, a read policy, permitted CRUD fields, an inline form and an authorized list |
 | Complete a task explicitly | [First workflow](07-first-workflow.md): complete replacement `Tasks` source | A guarded operation, a server-recorded completion time, and examples of success, forbidden access and stale versions |
-| Add useful presentation | [Todos source](https://github.com/veighnsche/canlang/blob/main/examples/Todo.can): complete application named `Todos` | Field labels, validation, a persisted view preference, filtering and search |
+| Add useful presentation | [Todos source](https://github.com/vinchtech/canlang/blob/main/examples/Todo.can): complete application named `Todos` | Field labels, validation, a persisted view preference, filtering and search |
 
 The first-workflow listing replaces the first-app listing; do not append a second `app Tasks` declaration to the same source. Its added field also changes the stored schema: use [schema migrations](../12-Deploy-and-operate/03-schema-migrations.md) when applying the change to an existing installation.
 
@@ -70,9 +70,9 @@ These examples build on ordinary records and operations. Choose the example for 
 
 | Example | Form and dependencies | What to inspect |
 | --- | --- | --- |
-| [TeamTasks, TeamNotes and TeamOffice](https://github.com/veighnsche/canlang/blob/main/examples/TeamTasks.can) | Complete multi-app source; keep all declarations. `TeamNotes` imports messages from `TeamTasks`; `TeamOffice` composes both. | Member assignment, preferences, translated messages, shared labels and composed navigation |
-| [ActionForms](https://github.com/veighnsche/canlang/tree/main/tests/fixtures/action-forms) | Complete application source with its browser-check configuration | Inline forms, canonical create/edit dialogs, `primary` submit controls and preserved input |
-| [ActionGallery](https://github.com/veighnsche/canlang/tree/main/tests/fixtures/action-gallery) | Complete application source with its browser-check configuration | `primary` and `secondary` actions on pages, cards, rows, split details, modals and drawers |
+| [TeamTasks, TeamNotes and TeamOffice](https://github.com/vinchtech/canlang/blob/main/examples/TeamTasks.can) | Complete multi-app source; keep all declarations. `TeamNotes` imports messages from `TeamTasks`; `TeamOffice` composes both. | Member assignment, preferences, translated messages, shared labels and composed navigation |
+| [ActionForms](https://github.com/vinchtech/canlang/tree/main/tests/fixtures/action-forms) | Complete application source with its browser-check configuration | Inline forms, canonical create/edit dialogs, `primary` submit controls and preserved input |
+| [ActionGallery](https://github.com/vinchtech/canlang/tree/main/tests/fixtures/action-gallery) | Complete application source with its browser-check configuration | `primary` and `secondary` actions on pages, cards, rows, split details, modals and drawers |
 
 The `app TeamOffice uses=[TeamTasks,TeamNotes]` line is a **composition declaration**. Copying that line alone omits its two dependencies. Keep the complete source or supply both owning applications.
 
@@ -82,7 +82,7 @@ ActionForms and ActionGallery use shared interface behavior without generated st
 
 ## Extend an app with dollar prompts
 
-Use [PromptStudio](https://github.com/veighnsche/canlang/tree/main/tests/fixtures/prompt-pipeline) for build-time generation. It is a complete application project: keep `PromptStudio.can`, its saved `can.generated/` implementation, generation settings and browser-check files together.
+Use [PromptStudio](https://github.com/vinchtech/canlang/tree/main/tests/fixtures/prompt-pipeline) for build-time generation. It is a complete application project: keep `PromptStudio.can`, its saved `can.generated/` implementation, generation settings and browser-check files together.
 
 Read the source in four parts:
 
@@ -93,7 +93,7 @@ Read the source in four parts:
 
 Follow the [complete generation tutorial](../03-Generate-implementation/01-generation-lifecycle.md) to set up this project, generate and accept implementation, edit saved files, refine a unit and recover interrupted work. Use [traits and custom keywords](../03-Generate-implementation/02-traits-and-custom-keywords.md), [styles and custom views](../03-Generate-implementation/03-styles-and-custom-views.md), and [generation configuration](../15-Tooling-reference/03-generation-configuration.md) for the detailed rules. Ordinary builds consume saved implementation. Explicit generation requires a configured, authenticated coding runner; its output must pass the generation acceptance process.
 
-[Generation.can](https://github.com/veighnsche/canlang/blob/main/examples/Generation.can) has a different purpose: its application is named `Generation`, and it demonstrates a `Job` state machine with queue/start/fail/retry/finish operations and a polling page. It contains neither `$` prompts nor a model-provider call. Use it with [state machines](../06-Business-workflows/04-state-machines.md), not as the generation setup tutorial.
+[Generation.can](https://github.com/vinchtech/canlang/blob/main/examples/Generation.can) has a different purpose: its application is named `Generation`, and it demonstrates a `Job` state machine with queue/start/fail/retry/finish operations and a polling page. It contains neither `$` prompts nor a model-provider call. Use it with [state machines](../06-Business-workflows/04-state-machines.md), not as the generation setup tutorial.
 
 ## Study focused integration applications
 
@@ -101,9 +101,9 @@ Use the smaller downloadable examples above first. The following larger projects
 
 | Example and form | Required supporting environment | Focused reading path |
 | --- | --- | --- |
-| [CanChat](https://github.com/veighnsche/canlang/tree/main/draft/apps/CanChat): complete application source with external dependencies | Saved style, the standard text-generation contract bound through `deployment.llm`, and finalized files for attachments | Freeze a typed request → send → display progress → retain the result → cancel or reconcile |
-| [CanSync](https://github.com/veighnsche/canlang/tree/main/draft/apps/CanSync): complete application source with external dependencies | Saved style and `deployment.accounts`, implementing its declared `AccountsV1` contract | Read a remote account → store its delivery and observation → propose a correction → review → reconcile a conditional write |
-| [CanKnowledge](https://github.com/veighnsche/canlang/tree/main/draft/apps/CanKnowledge): complete application source with external dependencies | Saved style, `deployment.knowledge`, and corpus/file processing | Publish a reviewed revision → establish corpus eligibility → ask a private question → display authorized evidence |
+| [CanChat](https://github.com/vinchtech/canlang/tree/main/draft/apps/CanChat): complete application source with external dependencies | Saved style, the standard text-generation contract bound through `deployment.llm`, and finalized files for attachments | Freeze a typed request → send → display progress → retain the result → cancel or reconcile |
+| [CanSync](https://github.com/vinchtech/canlang/tree/main/draft/apps/CanSync): complete application source with external dependencies | Saved style and `deployment.accounts`, implementing its declared `AccountsV1` contract | Read a remote account → store its delivery and observation → propose a correction → review → reconcile a conditional write |
+| [CanKnowledge](https://github.com/vinchtech/canlang/tree/main/draft/apps/CanKnowledge): complete application source with external dependencies | Saved style, `deployment.knowledge`, and corpus/file processing | Publish a reviewed revision → establish corpus eligibility → ask a private question → display authorized evidence |
 
 Keep each owning project together when running or adapting its source. A copied `send` line is a fragment: it depends on its imports, typed input, operation authority and stored delivery association. Read one workflow first instead of treating the entire application as a beginner exercise.
 

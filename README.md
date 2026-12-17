@@ -78,10 +78,10 @@ Current implementation gaps are in the [remaining-work list](docs/implementation
 
 The remaining setup and build instructions are for changing CanLang itself. Application authors can use the installation command above without cloning or building this repository. Contributor setup is covered in the [developer guide](docs/dev-setup.md).
 
-Application drafts live in the independent [canlang-drafts](https://github.com/veighnsche/canlang-drafts) repository, included at `draft/` as a Git submodule pinned to a specific commit:
+Application drafts live in the independent [canlang-drafts](https://github.com/vinchtech/canlang-drafts) repository, included at `draft/` as a Git submodule pinned to a specific commit:
 
 ```sh
-git clone --recurse-submodules https://github.com/veighnsche/canlang.git
+git clone --recurse-submodules https://github.com/vinchtech/canlang.git
 cd canlang
 ```
 
@@ -125,7 +125,7 @@ The [VS Code-compatible extension](editors/vscode/README.md) provides highlighti
 - [Living ideal file-tree plan](docs/ideal-filetree-plan.md): unified finished-product architecture, responsibility owners, required workflows, and future work.
 - [Approved UI vocabulary](docs/design/UI-COMPONENTS.md): the daisyUI components, typed bindings, and the shared shell.
 - [Subsystem-port plans](docs/research/package-subsystem-ports-20261006/implementation-plans/README.md): exact values, owned input validation, work transitions, and artifact preparation.
-- [Application drafts](https://github.com/veighnsche/canlang-drafts/blob/main/README.md): larger business sources and their companion requirements; [coverage and remaining gaps](https://github.com/veighnsche/canlang-drafts/blob/main/MIGRATION.md) records unfinished behavior.
+- [Application drafts](https://github.com/vinchtech/canlang-drafts/blob/main/README.md): larger business sources and their companion requirements; [coverage and remaining gaps](https://github.com/vinchtech/canlang-drafts/blob/main/MIGRATION.md) records unfinished behavior.
 
 The handwritten JavaScript targets in `draft/` illustrate desired output. They illustrate desired output; they are not compiler-generated applications.
 

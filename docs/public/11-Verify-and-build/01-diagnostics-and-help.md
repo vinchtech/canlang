@@ -22,7 +22,7 @@ Parser errors can cause later lines to be interpreted incorrectly. Fix the earli
 
 ## Inspect source constructs
 
-`can help COMMAND` displays command help. `can policy FILE.can` inspects the declared role and policy gates. Construct-specific help uses stable source-owned identifiers through the development controls; it is tied to a source revision. If a request refers to an obsolete revision, refresh status and ask for help against the current source. Exact language forms remain owned by the [grammar](https://github.com/veighnsche/canlang/blob/main/docs/specification/GRAMMAR.md) and [language design](https://github.com/veighnsche/canlang/blob/main/docs/specification/DESIGN.md).
+`can help COMMAND` displays command help. `can policy FILE.can` inspects the declared role and policy gates. Construct-specific help uses stable source-owned identifiers through the development controls; it is tied to a source revision. If a request refers to an obsolete revision, refresh status and ask for help against the current source. Exact language forms remain owned by the [grammar](https://github.com/vinchtech/canlang/blob/main/docs/specification/GRAMMAR.md) and [language design](https://github.com/vinchtech/canlang/blob/main/docs/specification/DESIGN.md).
 
 Do not paste private business records, credentials or generated customer content into diagnostic feedback. Report the source location, diagnostic code, expected behavior and a small safe reproduction.
 

@@ -7,7 +7,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/veighnsche/canlang.git"
+    "url": "https://github.com/vinchtech/canlang.git"
   },
   "icon": "images/icon.png",
   "main": "./out/extension",

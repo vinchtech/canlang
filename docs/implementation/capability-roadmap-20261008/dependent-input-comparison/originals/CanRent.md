@@ -1,6 +1,6 @@
 # CanRent requirements
 
-Inherits [canlang requirements](https://github.com/veighnsche/canlang/blob/main/docs/specification/REQUIREMENTS.md) and [workspace operator context](WORKSPACE_OPERATOR.md), with [portfolio composition](PORTFOLIO.md). Companion draft: [CanRent.can](CanRent.can).
+Inherits [canlang requirements](https://github.com/vinchtech/canlang/blob/main/docs/specification/REQUIREMENTS.md) and [workspace operator context](WORKSPACE_OPERATOR.md), with [portfolio composition](PORTFOLIO.md). Companion draft: [CanRent.can](CanRent.can).
 
 ## Purpose and Adoption Goal
 
@@ -32,7 +32,7 @@ Where a paid plan includes workspace units, request an identified allowance rese
 
 ## Pages and Interactions
 
-Use the staged [shared shell and personal configuration](https://github.com/veighnsche/canlang/blob/main/docs/specification/REQUIREMENTS.md#standard-shell-and-personal-configuration). Sidebar order is Available workspace, My bookings, Workspace arrivals, Local occupancy, Reservations, Workspace catalog, Resource catalog, exposing only permitted pages. Booking checkout/details remain contextual to the selected resource/customer; catalog administration is distinct from personal settings.
+Use the staged [shared shell and personal configuration](https://github.com/vinchtech/canlang/blob/main/docs/specification/REQUIREMENTS.md#standard-shell-and-personal-configuration). Sidebar order is Available workspace, My bookings, Workspace arrivals, Local occupancy, Reservations, Workspace catalog, Resource catalog, exposing only permitted pages. Booking checkout/details remain contextual to the selected resource/customer; catalog administration is distinct from personal settings.
 
 | Page or logical destination | DaisyUI presentation and content | Owning actions and conditions |
 | --- | --- | --- |
@@ -46,7 +46,7 @@ Mobile Cards retain timezones, seat quantities, fulfillment states and price. Lo
 
 ## Personal Configuration
 
-Inherit [shared shell and personal configuration](https://github.com/veighnsche/canlang/blob/main/docs/specification/REQUIREMENTS.md#standard-shell-and-personal-configuration). Saved location, resource/amenity filters and arrival-view choice affect discovery/presentation only and reset through validated persistent own-user actions. They never change business timezone/currency, published policy, capacity, company authority or payment/allowance eligibility. The arrival-view choice also renders inline on the workspace catalog page through the same owning preference; the shared dialog stays canonical. Shared catalog/policy administration stays protected business work; service bindings and provider setup remain developer maintenance.
+Inherit [shared shell and personal configuration](https://github.com/vinchtech/canlang/blob/main/docs/specification/REQUIREMENTS.md#standard-shell-and-personal-configuration). Saved location, resource/amenity filters and arrival-view choice affect discovery/presentation only and reset through validated persistent own-user actions. They never change business timezone/currency, published policy, capacity, company authority or payment/allowance eligibility. The arrival-view choice also renders inline on the workspace catalog page through the same owning preference; the shared dialog stays canonical. Shared catalog/policy administration stays protected business work; service bindings and provider setup remain developer maintenance.
 
 ## Admin and Management Surfaces
 

@@ -165,5 +165,5 @@ cutover. Existing retirement decisions remain unchanged.
 
 The old implementation run is user-stopped, its heartbeat paused, and only the main
 checkout remains. No Muse instances, timers, worktrees or implementation are launched
-by this merge. The separate [remaining implementation plan](https://github.com/veighnsche/canlang/blob/104d87b63a31ce29b18fa8e0e4332489122e9bec/docs/implementation/REMAINING-IMPLEMENTATION-LANES.md)
+by this merge. The separate [remaining implementation plan](https://github.com/vinchtech/canlang/blob/104d87b63a31ce29b18fa8e0e4332489122e9bec/docs/implementation/REMAINING-IMPLEMENTATION-LANES.md)
 defines that finite authorized backlog; this file-tree plan does not expand it.

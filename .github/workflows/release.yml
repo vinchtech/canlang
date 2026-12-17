@@ -244,7 +244,7 @@ jobs:
             assert.equal(descriptor.archiveFilename, "canlang-tools-linux-x86_64.tar.gz");
             assert.equal(createHash("sha256").update(readFileSync("output/tools/" + descriptor.archiveFilename)).digest("hex"), descriptor.sha256);
           '
-          image=ghcr.io/veighnsche/canlang:$RELEASE_TAG
+          image=ghcr.io/vinchtech/canlang:$RELEASE_TAG
           docker build --file scripts/distribution/Dockerfile.tools --build-arg VERSION="$RELEASE_TAG" --build-arg REVISION="$GITHUB_SHA" --tag "$image" output/tools
           actual=$(docker run --rm "$image" --version)
           case "$actual" in "can ${RELEASE_TAG#v} ("*) ;; *) echo "Unexpected compiler: $actual" >&2; exit 1 ;; esac
@@ -258,7 +258,7 @@ jobs:
         run: |
           set -euo pipefail
           printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          image=ghcr.io/veighnsche/canlang
+          image=ghcr.io/vinchtech/canlang
           docker push "$image:$RELEASE_TAG"
           case "$RELEASE_TAG" in
             *-*) ;;
@@ -284,7 +284,7 @@ jobs:
         run: |
           set -euo pipefail
           version=${RELEASE_TAG#v}
-          base=https://github.com/veighnsche/canlang/releases/download/$RELEASE_TAG
+          base=https://github.com/vinchtech/canlang/releases/download/$RELEASE_TAG
           for asset in install.sh can-$version-linux-x64.tar.gz can-$version-linux-x64.tar.gz.sha256; do
             curl --fail --silent --show-error --location --head --proto '=https' --proto-redir '=https' "$base/$asset" > /dev/null
             echo "PASS public asset: $base/$asset"
